@@ -403,7 +403,7 @@ shared**.
 | Method | Route                    | Description                                      |
 |--------|--------------------------|--------------------------------------------------|
 | POST   | `/movements`             | Creates a movement (`type` `I`=income, `E`=expense) |
-| GET    | `/movements`             | Lists movements grouped by category               |
+| GET    | `/movements`             | Category nodes **+ the total across them** (`?category_id=` repeatable) |
 | GET    | `/movements/expenses`    | Flat list of expenses **+ total** for the filter (`?category_id=&date_from=&date_to=&limit=`) |
 | GET    | `/movements/summary`     | Expense totals per month                          |
 | GET    | `/movements/{id}`        | Gets a movement                                   |
@@ -411,6 +411,39 @@ shared**.
 | DELETE | `/movements/{id}`        | Deletes a movement                               |
 
 Filters for `GET /movements`: `category_id`, `type`, `date_from`, `date_to`, `limit`.
+
+**`GET /movements`** answers "how much did these categories cost, together and
+one by one". `category_id` **may repeat** to select several at once —
+`?category_id=3&category_id=2` — and the response is an object
+`{ total, groups }`, where `total` is the sum across every node and each node
+carries its own subtotal:
+
+```json
+{
+  "data": {
+    "total": 201900,
+    "groups": [
+      { "category": "Alimentacion", "total": 132400, "movements": [ /* … */ ] },
+      { "category": "Restaurante",  "total": 69500,  "movements": [ /* … */ ] }
+    ]
+  }
+}
+```
+
+- **One category** → one node for it, exactly as before.
+- **Several** → one node each, sorted by category name so the order is stable
+  across identical requests (it does **not** follow the order in the URL).
+- **No `category_id`** → a **single** node whose `category` is the literal
+  `all_categories`, holding every movement and the overall total. The movements
+  inside still carry their own `category`, so a client can regroup them without
+  another request.
+- `groups` is always an array, `[]` when nothing matches — never `null`.
+
+> ⚠️ **Breaking change.** `data` used to be an array of groups, and listing
+> without a filter used to return one node per category. Clients reading
+> `data[0]` must now read `data.groups[0]`. See
+> [docs/API_MOVEMENTS_MULTI_CATEGORY.md](docs/API_MOVEMENTS_MULTI_CATEGORY.md)
+> for the before/after and the migration steps.
 
 **`GET /movements/expenses`** returns the flat list of expenses (`type=E`) plus the
 `total` of the expenses matching the filter. With no filter it is the total of all
@@ -429,7 +462,10 @@ is an object `{ total, movements }`:
 }
 ```
 > Accepted filters: `category_id`, `date_from`, `date_to`, `limit` (`type` is
-> always `E`). With `limit` (pagination) the `total` reflects the expenses
+> always `E`). `category_id` may repeat here too — `?category_id=3&category_id=2`
+> gives the expenses of both categories and a `total` covering them. This
+> endpoint's shape is **unchanged**: it stays flat, with no per-category
+> breakdown. With `limit` (pagination) the `total` reflects the expenses
 > returned on that page.
 
 > Every Movements, Fixed income, Balance, Reports and Analytics endpoint is
@@ -499,10 +535,24 @@ curl -s -H "Authorization: Bearer $TOKEN" -X POST http://localhost:8080/api/v1/m
   -d '{"category_id": 11, "type": "I", "amount": 3000000, "description": "Salary", "date": "2026-07-01"}' | jq .
 ```
 
-List movements grouped by category (for the logged-in user):
+List movements as category nodes (for the logged-in user):
 
 ```bash
+# no filter → a single all_categories node with the overall total
 curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/movements | jq .
+
+# one category → one node for it
+curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:8080/api/v1/movements?category_id=3" | jq .
+
+# several categories → one node each, plus the total across them
+curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:8080/api/v1/movements?category_id=3&category_id=2" | jq .
+
+# just the combined total of those categories
+curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:8080/api/v1/movements?category_id=3&category_id=2" | jq '.data.total'
+
+# the per-category breakdown, without the movements
+curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:8080/api/v1/movements?category_id=3&category_id=2" \
+  | jq '.data.groups[] | {category, total}'
 ```
 
 List expenses with their total (flat list). With no filter it returns every
