@@ -63,8 +63,8 @@ type stubMovements struct{}
 func (stubMovements) CreateMovement(context.Context, int, movement.CreateRequest) (*movement.Movement, error) {
 	return &movement.Movement{}, nil
 }
-func (stubMovements) ListMovements(context.Context, movement.Filter) ([]movement.GroupedByCategory, error) {
-	return nil, nil
+func (stubMovements) ListMovements(context.Context, movement.Filter) (*movement.GroupedList, error) {
+	return &movement.GroupedList{}, nil
 }
 func (stubMovements) ListExpenses(context.Context, movement.Filter) (*movement.ExpenseList, error) {
 	return &movement.ExpenseList{}, nil

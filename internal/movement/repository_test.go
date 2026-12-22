@@ -139,7 +139,7 @@ func TestFindAll_AppendsEveryFilterAsABoundArgument(t *testing.T) {
 		WillReturnRows(movementRows())
 
 	if _, err := repo.FindAll(context.Background(), Filter{
-		UserID: 7, CategoryID: &catID, Type: &typ, DateFrom: &from, DateTo: &to, Limit: &limit,
+		UserID: 7, CategoryIDs: []int64{catID}, Type: &typ, DateFrom: &from, DateTo: &to, Limit: &limit,
 	}); err != nil {
 		t.Fatalf("FindAll returned error: %v", err)
 	}

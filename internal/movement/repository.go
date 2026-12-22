@@ -50,9 +50,18 @@ func (r *mysqlRepository) FindAll(ctx context.Context, f Filter) ([]Movement, er
 	conditions := []string{"m.user_id = ?"}
 	args := []any{f.UserID}
 
-	if f.CategoryID != nil {
+	// One category is still `= ?`; several become an IN list. The placeholders
+	// are generated from the slice length and the values go in as arguments, so
+	// nothing from the request reaches the statement text.
+	if len(f.CategoryIDs) == 1 {
 		conditions = append(conditions, "m.category_id = ?")
-		args = append(args, *f.CategoryID)
+		args = append(args, f.CategoryIDs[0])
+	} else if len(f.CategoryIDs) > 1 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(f.CategoryIDs)), ",")
+		conditions = append(conditions, "m.category_id IN ("+placeholders+")")
+		for _, id := range f.CategoryIDs {
+			args = append(args, id)
+		}
 	}
 	if f.Type != nil {
 		conditions = append(conditions, "m.type = ?")

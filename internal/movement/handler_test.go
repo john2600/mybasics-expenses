@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,11 +19,12 @@ import (
 // set, and records the arguments the handler passed down — which is how the
 // tests pin that the user id comes from the context and never from the client.
 type mockService struct {
-	movement  *Movement
-	grouped   []GroupedByCategory
-	expenses  *ExpenseList
-	summaries []MonthlySummary
-	err       error
+	movement   *Movement
+	grouped    []GroupedByCategory
+	grandTotal float64
+	expenses   *ExpenseList
+	summaries  []MonthlySummary
+	err        error
 
 	gotUserID int
 	gotID     int64
@@ -35,9 +37,12 @@ func (m *mockService) CreateMovement(_ context.Context, userID int, req CreateRe
 	m.gotUserID, m.gotCreate = userID, req
 	return m.movement, m.err
 }
-func (m *mockService) ListMovements(_ context.Context, f Filter) ([]GroupedByCategory, error) {
+func (m *mockService) ListMovements(_ context.Context, f Filter) (*GroupedList, error) {
 	m.gotFilter = f
-	return m.grouped, m.err
+	if m.err != nil {
+		return nil, m.err
+	}
+	return &GroupedList{Total: m.grandTotal, Groups: m.grouped}, nil
 }
 func (m *mockService) ListExpenses(_ context.Context, f Filter) (*ExpenseList, error) {
 	m.gotFilter = f
@@ -169,8 +174,8 @@ func TestHandlerList_ParsesEveryFilterAndForcesTheUserScope(t *testing.T) {
 	if f.UserID != testUserID {
 		t.Errorf("filter UserID = %d, want %d", f.UserID, testUserID)
 	}
-	if f.CategoryID == nil || *f.CategoryID != 2 {
-		t.Errorf("CategoryID = %v, want 2", f.CategoryID)
+	if !slices.Equal(f.CategoryIDs, []int64{2}) {
+		t.Errorf("CategoryIDs = %v, want [2]", f.CategoryIDs)
 	}
 	if f.Type == nil || *f.Type != "E" {
 		t.Errorf("Type = %v, want E", f.Type)
@@ -187,16 +192,47 @@ func TestHandlerList_ParsesEveryFilterAndForcesTheUserScope(t *testing.T) {
 }
 
 func TestHandlerList_EmptyResultIsAnArrayNotNull(t *testing.T) {
-	// A JSON null would break clients that iterate the result directly.
+	// groups must be [] and never null: a null breaks clients that iterate the
+	// nodes directly, and total must still be present so the UI can render a
+	// zero instead of an empty header.
 	rec := serve(t, &mockService{grouped: nil}, true, http.MethodGet, "/movements", "")
 
-	var got []GroupedByCategory
+	var got GroupedList
 	decodeData(t, rec, &got)
-	if got == nil {
-		t.Error("data decoded to nil, want an empty array")
+	if got.Groups == nil {
+		t.Error("groups decoded to nil, want an empty array")
 	}
-	if !strings.Contains(rec.Body.String(), `"data":[]`) {
-		t.Errorf("body = %q, want an empty JSON array", rec.Body.String())
+	if got.Total != 0 {
+		t.Errorf("total = %v, want 0", got.Total)
+	}
+	if !strings.Contains(rec.Body.String(), `"groups":[]`) {
+		t.Errorf("body = %q, want an empty JSON array for groups", rec.Body.String())
+	}
+}
+
+// The response carries the sum across the nodes, so selecting two categories
+// answers "how much together" without the client adding anything up.
+func TestHandlerList_ReturnsGrandTotalAcrossGroups(t *testing.T) {
+	// The service computes the sum (covered in service_test); what this pins
+	// is that the handler serialises it alongside the nodes.
+	svc := &mockService{
+		grandTotal: 201900,
+		grouped: []GroupedByCategory{
+			{Category: "Alimentacion", Total: 132400},
+			{Category: "Restaurante", Total: 69500},
+		},
+	}
+
+	rec := serve(t, svc, true, http.MethodGet,
+		"/movements?category_id=2&category_id=3", "")
+
+	var got GroupedList
+	decodeData(t, rec, &got)
+	if len(got.Groups) != 2 {
+		t.Fatalf("groups = %d, want 2", len(got.Groups))
+	}
+	if got.Total != 201900 {
+		t.Errorf("total = %v, want 201900 (132400 + 69500)", got.Total)
 	}
 }
 
@@ -453,5 +489,89 @@ func TestHandlerSummary_WithoutAGuardIs401(t *testing.T) {
 	rec := serve(t, &mockService{}, false, http.MethodGet, "/movements/summary", "")
 	if rec.Code != http.StatusUnauthorized {
 		t.Errorf("status = %d, want 401", rec.Code)
+	}
+}
+
+// Repeating ?category_id= is how several categories are requested.
+func TestList_ParsesRepeatedCategoryID(t *testing.T) {
+	svc := &mockService{grouped: []GroupedByCategory{}}
+
+	rec := serve(t, svc, true, http.MethodGet,
+		"/movements?category_id=2&category_id=5&category_id=9", "")
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if !slices.Equal(svc.gotFilter.CategoryIDs, []int64{2, 5, 9}) {
+		t.Errorf("CategoryIDs = %v, want [2 5 9]", svc.gotFilter.CategoryIDs)
+	}
+}
+
+// The same category twice must not widen the IN list or double any total.
+func TestList_DeduplicatesRepeatedCategoryID(t *testing.T) {
+	svc := &mockService{grouped: []GroupedByCategory{}}
+
+	rec := serve(t, svc, true, http.MethodGet,
+		"/movements?category_id=4&category_id=4&category_id=7", "")
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if !slices.Equal(svc.gotFilter.CategoryIDs, []int64{4, 7}) {
+		t.Errorf("CategoryIDs = %v, want [4 7]", svc.gotFilter.CategoryIDs)
+	}
+}
+
+// No category_id at all means no filter, which the service turns into the
+// all_categories node.
+func TestList_WithoutCategoryIDLeavesFilterEmpty(t *testing.T) {
+	svc := &mockService{grouped: []GroupedByCategory{}}
+
+	rec := serve(t, svc, true, http.MethodGet, "/movements", "")
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if len(svc.gotFilter.CategoryIDs) != 0 {
+		t.Errorf("CategoryIDs = %v, want empty", svc.gotFilter.CategoryIDs)
+	}
+}
+
+// One bad value rejects the request rather than being silently dropped, which
+// would otherwise return a total for a narrower set than was asked for.
+func TestList_RejectsInvalidCategoryIDAmongValidOnes(t *testing.T) {
+	svc := &mockService{grouped: []GroupedByCategory{}}
+
+	rec := serve(t, svc, true, http.MethodGet,
+		"/movements?category_id=2&category_id=abc", "")
+
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", rec.Code)
+	}
+}
+
+// An empty occurrence (?category_id=) is skipped, not treated as invalid.
+func TestList_SkipsEmptyCategoryIDValue(t *testing.T) {
+	svc := &mockService{grouped: []GroupedByCategory{}}
+
+	rec := serve(t, svc, true, http.MethodGet,
+		"/movements?category_id=&category_id=3", "")
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if !slices.Equal(svc.gotFilter.CategoryIDs, []int64{3}) {
+		t.Errorf("CategoryIDs = %v, want [3]", svc.gotFilter.CategoryIDs)
+	}
+}
+
+// A comma-separated list is not the accepted form and must fail loudly rather
+// than be read as a single id — docs/API_MOVEMENTS_MULTI_CATEGORY.md says so.
+func TestList_RejectsCommaSeparatedCategoryIDs(t *testing.T) {
+	rec := serve(t, &mockService{}, true, http.MethodGet,
+		"/movements?category_id=3,2", "")
+
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", rec.Code)
 	}
 }

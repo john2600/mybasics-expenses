@@ -203,22 +203,144 @@ func TestCreateMovement_MissingCategoryID(t *testing.T) {
 	}
 }
 
-func TestListMovements_GroupedByCategory(t *testing.T) {
-	repo := &mockRepository{
+func threeMovementsInTwoCategories() *mockRepository {
+	return &mockRepository{
 		movements: []movement.Movement{
 			{ID: 1, CategoryID: 1, Category: "Food", Type: "E", Amount: 30.00, Date: time.Now()},
 			{ID: 2, CategoryID: 1, Category: "Food", Type: "E", Amount: 20.00, Date: time.Now()},
 			{ID: 3, CategoryID: 2, Category: "Transport", Type: "E", Amount: 15.00, Date: time.Now()},
 		},
 	}
-	svc := movement.NewService(repo)
+}
 
-	groups, err := svc.ListMovements(context.Background(), movement.Filter{})
+// Filtering by several categories yields one node per category, each holding
+// only its own movements and the sum of those movements.
+func TestListMovements_GroupedByCategory(t *testing.T) {
+	svc := movement.NewService(threeMovementsInTwoCategories())
+
+	res, err := svc.ListMovements(context.Background(), movement.Filter{
+		CategoryIDs: []int64{1, 2},
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	groups := res.Groups
+
+	// The point of the whole change: restaurante + alimentacion answered with
+	// one number, not two the client has to add up.
+	if res.Total != 65.00 {
+		t.Errorf("grand total = %v, want 65 (50 Food + 15 Transport)", res.Total)
+	}
 	if len(groups) != 2 {
-		t.Errorf("expected 2 groups, got %d", len(groups))
+		t.Fatalf("expected 2 groups, got %d", len(groups))
+	}
+
+	// Sorted by category name, so the order is fixed rather than map order.
+	if groups[0].Category != "Food" || groups[1].Category != "Transport" {
+		t.Fatalf("groups = %q/%q, want Food/Transport",
+			groups[0].Category, groups[1].Category)
+	}
+	if groups[0].Total != 50.00 {
+		t.Errorf("Food total = %v, want 50", groups[0].Total)
+	}
+	if len(groups[0].Movements) != 2 {
+		t.Errorf("Food movements = %d, want 2", len(groups[0].Movements))
+	}
+	if groups[1].Total != 15.00 {
+		t.Errorf("Transport total = %v, want 15", groups[1].Total)
+	}
+}
+
+// Repeating the same request must not reshuffle the nodes, or a client painting
+// them group by group would see the order jump between calls.
+func TestListMovements_GroupOrderIsStable(t *testing.T) {
+	svc := movement.NewService(threeMovementsInTwoCategories())
+	f := movement.Filter{CategoryIDs: []int64{1, 2}}
+
+	for i := 0; i < 20; i++ {
+		res, err := svc.ListMovements(context.Background(), f)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		groups := res.Groups
+		if groups[0].Category != "Food" || groups[1].Category != "Transport" {
+			t.Fatalf("iteration %d: order changed to %q/%q",
+				i, groups[0].Category, groups[1].Category)
+		}
+	}
+}
+
+// With no category filter the result is a single node holding everything, so
+// the client renders it the same way it renders one selected category.
+func TestListMovements_NoFilterReturnsSingleAllCategoriesNode(t *testing.T) {
+	svc := movement.NewService(threeMovementsInTwoCategories())
+
+	res, err := svc.ListMovements(context.Background(), movement.Filter{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	groups := res.Groups
+	if len(groups) != 1 {
+		t.Fatalf("expected 1 group, got %d", len(groups))
+	}
+	if groups[0].Category != movement.AllCategoriesLabel {
+		t.Errorf("Category = %q, want %q", groups[0].Category, movement.AllCategoriesLabel)
+	}
+	if groups[0].Total != 65.00 {
+		t.Errorf("Total = %v, want 65 (30+20+15)", groups[0].Total)
+	}
+	if len(groups[0].Movements) != 3 {
+		t.Errorf("Movements = %d, want all 3", len(groups[0].Movements))
+	}
+}
+
+// A single category keeps behaving exactly as before: its own node, not
+// all_categories.
+func TestListMovements_SingleCategoryKeepsItsOwnNode(t *testing.T) {
+	repo := &mockRepository{
+		movements: []movement.Movement{
+			{ID: 1, CategoryID: 1, Category: "Food", Type: "E", Amount: 30.00, Date: time.Now()},
+			{ID: 2, CategoryID: 1, Category: "Food", Type: "E", Amount: 20.00, Date: time.Now()},
+		},
+	}
+	svc := movement.NewService(repo)
+
+	res, err := svc.ListMovements(context.Background(), movement.Filter{
+		CategoryIDs: []int64{1},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	groups := res.Groups
+	if len(groups) != 1 {
+		t.Fatalf("expected 1 group, got %d", len(groups))
+	}
+	if groups[0].Category != "Food" {
+		t.Errorf("Category = %q, want Food", groups[0].Category)
+	}
+	if groups[0].Total != 50.00 {
+		t.Errorf("Total = %v, want 50", groups[0].Total)
+	}
+}
+
+// An empty result still has to produce the node, with an empty movement list
+// rather than a null, so the client can iterate without a nil check.
+func TestListMovements_NoFilterNoMovements(t *testing.T) {
+	svc := movement.NewService(&mockRepository{movements: []movement.Movement{}})
+
+	res, err := svc.ListMovements(context.Background(), movement.Filter{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	groups := res.Groups
+	if len(groups) != 1 {
+		t.Fatalf("expected 1 group, got %d", len(groups))
+	}
+	if groups[0].Total != 0 {
+		t.Errorf("Total = %v, want 0", groups[0].Total)
+	}
+	if groups[0].Movements == nil {
+		t.Error("Movements is nil, want an empty slice so it marshals as []")
 	}
 }
 

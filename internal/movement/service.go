@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -11,7 +13,7 @@ import (
 // to a single user via userID (for lists, it travels inside Filter.UserID).
 type Service interface {
 	CreateMovement(ctx context.Context, userID int, req CreateRequest) (*Movement, error)
-	ListMovements(ctx context.Context, f Filter) ([]GroupedByCategory, error)
+	ListMovements(ctx context.Context, f Filter) (*GroupedList, error)
 	ListExpenses(ctx context.Context, f Filter) (*ExpenseList, error)
 	GetMovement(ctx context.Context, userID int, id int64) (*Movement, error)
 	UpdateMovement(ctx context.Context, userID int, id int64, req UpdateRequest) (*Movement, error)
@@ -64,10 +66,41 @@ func (s *service) CreateMovement(ctx context.Context, userID int, req CreateRequ
 	return s.repo.Create(ctx, userID, m)
 }
 
-func (s *service) ListMovements(ctx context.Context, f Filter) ([]GroupedByCategory, error) {
+func (s *service) ListMovements(ctx context.Context, f Filter) (*GroupedList, error) {
 	movements, err := s.repo.FindAll(ctx, f)
 	if err != nil {
 		return nil, err
+	}
+
+	groups := s.groupMovements(f, movements)
+
+	// The grand total is the sum of the nodes, which is the same as the sum of
+	// every movement — computed from the nodes so the two can never disagree.
+	out := &GroupedList{Groups: groups}
+	for _, g := range groups {
+		out.Total += g.Total
+	}
+
+	return out, nil
+}
+
+// groupMovements turns a flat result into the nodes a client paints. Without a
+// category filter that is one node holding everything, so "all categories"
+// renders the same way a single selected category does; with a filter it is one
+// node per category, each carrying the sum of the movements inside it.
+func (s *service) groupMovements(f Filter, movements []Movement) []GroupedByCategory {
+	if len(f.CategoryIDs) == 0 {
+		all := GroupedByCategory{
+			Category:  AllCategoriesLabel,
+			Movements: movements,
+		}
+		for _, m := range movements {
+			all.Total += m.Amount
+		}
+		if all.Movements == nil {
+			all.Movements = []Movement{}
+		}
+		return []GroupedByCategory{all}
 	}
 
 	groupMap := make(map[string]*GroupedByCategory)
@@ -86,7 +119,14 @@ func (s *service) ListMovements(ctx context.Context, f Filter) ([]GroupedByCateg
 		result = append(result, *g)
 	}
 
-	return result, nil
+	// Map iteration order is random, which would reshuffle the nodes between
+	// identical requests and make a client's rendering jump around. Sort by
+	// category name so the order is stable.
+	slices.SortFunc(result, func(a, b GroupedByCategory) int {
+		return strings.Compare(a.Category, b.Category)
+	})
+
+	return result
 }
 
 func (s *service) ListExpenses(ctx context.Context, f Filter) (*ExpenseList, error) {

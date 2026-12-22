@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -56,8 +57,12 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	response.Created(w, m)
 }
 
-// list returns all movements grouped by category with optional filters.
+// list returns movements as category nodes plus the sum across them.
 // GET /api/v1/movements?date_from=YYYY-MM-DD&date_to=YYYY-MM-DD&category_id=1&type=E
+//
+// category_id may repeat to select several categories at once
+// (?category_id=3&category_id=2), which yields one node per category and a
+// total covering all of them. Omitting it returns a single all_categories node.
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	f, err := parseFilter(r)
 	if err != nil {
@@ -77,7 +82,10 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if grouped == nil {
-		grouped = []GroupedByCategory{}
+		grouped = &GroupedList{}
+	}
+	if grouped.Groups == nil {
+		grouped.Groups = []GroupedByCategory{}
 	}
 
 	response.Success(w, grouped)
@@ -228,12 +236,20 @@ func parseFilter(r *http.Request) (Filter, error) {
 		f.Limit = &n
 	}
 
-	if v := r.URL.Query().Get("category_id"); v != "" {
+	// category_id may repeat: ?category_id=1&category_id=2 narrows to both.
+	// A single occurrence behaves exactly as it did before.
+	for _, v := range r.URL.Query()["category_id"] {
+		if v == "" {
+			continue
+		}
 		id, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
 			return f, errors.New("invalid category_id")
 		}
-		f.CategoryID = &id
+		if slices.Contains(f.CategoryIDs, id) {
+			continue
+		}
+		f.CategoryIDs = append(f.CategoryIDs, id)
 	}
 
 	if v := r.URL.Query().Get("type"); v != "" {

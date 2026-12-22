@@ -38,12 +38,30 @@ type UpdateRequest struct {
 
 // Filter holds query parameters for listing movements.
 type Filter struct {
-	UserID     int // owner scope; set by the handler, not from client input
-	CategoryID *int64
-	Type       *string
-	DateFrom   *time.Time
-	DateTo     *time.Time
-	Limit      *int
+	UserID int // owner scope; set by the handler, not from client input
+	// CategoryIDs narrows the result to these categories. Empty means every
+	// category; one or more produce an IN clause. Repeating ?category_id= in
+	// the query string is what fills it.
+	CategoryIDs []int64
+	Type        *string
+	DateFrom    *time.Time
+	DateTo      *time.Time
+	Limit       *int
+}
+
+// AllCategoriesLabel is the Category of the single group returned when no
+// category filter was given. Listing without a filter is presented as one node
+// holding everything rather than one node per category, so a client can paint
+// the response group by group without special-casing the unfiltered request.
+const AllCategoriesLabel = "all_categories"
+
+// GroupedList is what listing movements returns: the nodes a client paints one
+// by one, plus the sum across all of them. Total is what the subtotals add up
+// to, so asking for restaurante and alimentacion answers "how much did these
+// two cost together" without the client adding the nodes up itself.
+type GroupedList struct {
+	Total  float64             `json:"total"`
+	Groups []GroupedByCategory `json:"groups"`
 }
 
 // GroupedByCategory holds movements grouped by category with a subtotal.
