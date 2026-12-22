@@ -75,7 +75,7 @@ email-ingestion feature would need a migration to add them back.
 | Method | Route | Description |
 |---|---|---|
 | POST | `/movements` | Create a movement |
-| GET | `/movements` | Category nodes (each with its subtotal) **+ the total across them** |
+| GET | `/movements` | Category nodes (each with its own figures) **+ incomes/expenses/balance across them** |
 | GET | `/movements/expenses` | **Flat** list of expenses **+ the total** of the filter |
 | GET | `/movements/summary` | Expense totals grouped by month |
 | GET | `/movements/{id}` | Get a movement |
@@ -85,10 +85,11 @@ email-ingestion feature would need a migration to add them back.
 - **Filters** (list endpoints): `category_id`, `type` (`I`/`E`), `date_from`,
   `date_to`, `limit`. **`category_id` may repeat** to select several categories
   at once: `?category_id=3&category_id=2`.
-- **`/movements`** returns `{ total, groups }`: one node per selected category,
-  each with its own subtotal, plus the sum across all of them. With no
-  `category_id` it is a single node labelled `all_categories` holding
-  everything. See
+- **`/movements`** returns `{ incomes, expenses, balance, groups }`: one node per
+  selected category, each with the same three figures for its own movements,
+  plus the sum across all of them. Income and expense are never added together —
+  `balance` is `incomes - expenses`, as in `GET /balance`. With no `category_id`
+  it is a single node labelled `all_categories` holding everything. See
   [API_MOVEMENTS_MULTI_CATEGORY.md](API_MOVEMENTS_MULTI_CATEGORY.md) — this
   replaced an earlier shape where `data` was a plain array of groups.
 - **`/movements/expenses`** returns `{ total, movements }`: the total is the sum

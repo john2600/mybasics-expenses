@@ -74,11 +74,11 @@ func (s *service) ListMovements(ctx context.Context, f Filter) (*GroupedList, er
 
 	groups := s.groupMovements(f, movements)
 
-	// The grand total is the sum of the nodes, which is the same as the sum of
-	// every movement — computed from the nodes so the two can never disagree.
+	// The response-level figures are rolled up from the nodes rather than from
+	// the movements again, so the two can never disagree.
 	out := &GroupedList{Groups: groups}
 	for _, g := range groups {
-		out.Total += g.Total
+		out.addTotals(g.Totals)
 	}
 
 	return out, nil
@@ -95,7 +95,7 @@ func (s *service) groupMovements(f Filter, movements []Movement) []GroupedByCate
 			Movements: movements,
 		}
 		for _, m := range movements {
-			all.Total += m.Amount
+			all.add(m)
 		}
 		if all.Movements == nil {
 			all.Movements = []Movement{}
@@ -111,7 +111,7 @@ func (s *service) groupMovements(f Filter, movements []Movement) []GroupedByCate
 			groupMap[m.Category] = g
 		}
 		g.Movements = append(g.Movements, m)
-		g.Total += m.Amount
+		g.add(m)
 	}
 
 	result := make([]GroupedByCategory, 0, len(groupMap))

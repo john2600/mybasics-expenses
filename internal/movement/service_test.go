@@ -227,9 +227,16 @@ func TestListMovements_GroupedByCategory(t *testing.T) {
 	groups := res.Groups
 
 	// The point of the whole change: restaurante + alimentacion answered with
-	// one number, not two the client has to add up.
-	if res.Total != 65.00 {
-		t.Errorf("grand total = %v, want 65 (50 Food + 15 Transport)", res.Total)
+	// one number, not two the client has to add up. These fixtures are all
+	// expenses, so Expenses carries the figure and Balance is its negative.
+	if res.Expenses != 65.00 {
+		t.Errorf("expenses = %v, want 65 (50 Food + 15 Transport)", res.Expenses)
+	}
+	if res.Incomes != 0 {
+		t.Errorf("incomes = %v, want 0", res.Incomes)
+	}
+	if res.Balance != -65.00 {
+		t.Errorf("balance = %v, want -65", res.Balance)
 	}
 	if len(groups) != 2 {
 		t.Fatalf("expected 2 groups, got %d", len(groups))
@@ -240,14 +247,14 @@ func TestListMovements_GroupedByCategory(t *testing.T) {
 		t.Fatalf("groups = %q/%q, want Food/Transport",
 			groups[0].Category, groups[1].Category)
 	}
-	if groups[0].Total != 50.00 {
-		t.Errorf("Food total = %v, want 50", groups[0].Total)
+	if groups[0].Expenses != 50.00 {
+		t.Errorf("Food expenses = %v, want 50", groups[0].Expenses)
 	}
 	if len(groups[0].Movements) != 2 {
 		t.Errorf("Food movements = %d, want 2", len(groups[0].Movements))
 	}
-	if groups[1].Total != 15.00 {
-		t.Errorf("Transport total = %v, want 15", groups[1].Total)
+	if groups[1].Expenses != 15.00 {
+		t.Errorf("Transport expenses = %v, want 15", groups[1].Expenses)
 	}
 }
 
@@ -286,8 +293,8 @@ func TestListMovements_NoFilterReturnsSingleAllCategoriesNode(t *testing.T) {
 	if groups[0].Category != movement.AllCategoriesLabel {
 		t.Errorf("Category = %q, want %q", groups[0].Category, movement.AllCategoriesLabel)
 	}
-	if groups[0].Total != 65.00 {
-		t.Errorf("Total = %v, want 65 (30+20+15)", groups[0].Total)
+	if groups[0].Expenses != 65.00 {
+		t.Errorf("expenses = %v, want 65 (30+20+15)", groups[0].Expenses)
 	}
 	if len(groups[0].Movements) != 3 {
 		t.Errorf("Movements = %d, want all 3", len(groups[0].Movements))
@@ -318,8 +325,8 @@ func TestListMovements_SingleCategoryKeepsItsOwnNode(t *testing.T) {
 	if groups[0].Category != "Food" {
 		t.Errorf("Category = %q, want Food", groups[0].Category)
 	}
-	if groups[0].Total != 50.00 {
-		t.Errorf("Total = %v, want 50", groups[0].Total)
+	if groups[0].Expenses != 50.00 {
+		t.Errorf("expenses = %v, want 50", groups[0].Expenses)
 	}
 }
 
@@ -336,8 +343,8 @@ func TestListMovements_NoFilterNoMovements(t *testing.T) {
 	if len(groups) != 1 {
 		t.Fatalf("expected 1 group, got %d", len(groups))
 	}
-	if groups[0].Total != 0 {
-		t.Errorf("Total = %v, want 0", groups[0].Total)
+	if groups[0].Expenses != 0 || groups[0].Incomes != 0 || groups[0].Balance != 0 {
+		t.Errorf("totals = %+v, want all zero", groups[0].Totals)
 	}
 	if groups[0].Movements == nil {
 		t.Error("Movements is nil, want an empty slice so it marshals as []")
@@ -493,5 +500,180 @@ func TestGetMovement_PropagatesRepositoryError(t *testing.T) {
 
 	if _, err := svc.GetMovement(context.Background(), 42, 7); err == nil {
 		t.Error("expected the repository error to propagate")
+	}
+}
+
+// mixedTypesRepo holds income and expense in the same result, and one category
+// that carries both — which the schema allows, since `type` lives on the
+// movement and `categories` has no type column.
+func mixedTypesRepo() *mockRepository {
+	now := time.Now()
+	return &mockRepository{
+		movements: []movement.Movement{
+			{ID: 1, CategoryID: 11, Category: "Salario", Type: "I", Amount: 3000000, Date: now},
+			{ID: 2, CategoryID: 3, Category: "Restaurante", Type: "E", Amount: 48500, Date: now},
+			{ID: 3, CategoryID: 3, Category: "Restaurante", Type: "E", Amount: 21000, Date: now},
+			{ID: 4, CategoryID: 2, Category: "Alimentacion", Type: "E", Amount: 132400, Date: now},
+			// Same category, both types: a refund booked as income.
+			{ID: 5, CategoryID: 2, Category: "Alimentacion", Type: "I", Amount: 12400, Date: now},
+		},
+	}
+}
+
+// Income and expense must never be added into one figure. Before this split a
+// salary and the month's expenses came back as a single meaningless sum.
+func TestListMovements_DoesNotMixIncomeAndExpense(t *testing.T) {
+	svc := movement.NewService(mixedTypesRepo())
+
+	res, err := svc.ListMovements(context.Background(), movement.Filter{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if res.Incomes != 3012400 {
+		t.Errorf("incomes = %v, want 3012400 (3000000 + 12400)", res.Incomes)
+	}
+	if res.Expenses != 201900 {
+		t.Errorf("expenses = %v, want 201900 (48500 + 21000 + 132400)", res.Expenses)
+	}
+	if res.Balance != 2810500 {
+		t.Errorf("balance = %v, want 2810500 (3012400 - 201900)", res.Balance)
+	}
+	// The old mixed sum would have been 3214300. Guard against its return.
+	if res.Balance == res.Incomes+res.Expenses {
+		t.Error("balance equals incomes+expenses: the two types are being mixed again")
+	}
+}
+
+// Balance is a derived figure, so at every level it must equal incomes minus
+// expenses, and the response-level figures must equal the sum of the nodes'.
+// This is the consistency check: no node and no roll-up may drift.
+//
+// The filter values here only pick the grouping path (one node vs one per
+// category) — narrowing the rows is the repository's job and is covered there.
+func TestListMovements_TotalsAreConsistentAtEveryLevel(t *testing.T) {
+	svc := movement.NewService(mixedTypesRepo())
+
+	for _, tc := range []struct {
+		name string
+		f    movement.Filter
+	}{
+		{"no filter", movement.Filter{}},
+		{"one category", movement.Filter{CategoryIDs: []int64{2}}},
+		{"several categories", movement.Filter{CategoryIDs: []int64{2, 3, 11}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := svc.ListMovements(context.Background(), tc.f)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			var sumIn, sumEx float64
+			for _, g := range res.Groups {
+				// Each node nets its own figures.
+				if g.Balance != g.Incomes-g.Expenses {
+					t.Errorf("node %q: balance %v != incomes %v - expenses %v",
+						g.Category, g.Balance, g.Incomes, g.Expenses)
+				}
+
+				// And each node's figures match the movements it holds.
+				var movIn, movEx float64
+				for _, m := range g.Movements {
+					if m.Type == "I" {
+						movIn += m.Amount
+					} else {
+						movEx += m.Amount
+					}
+				}
+				if g.Incomes != movIn || g.Expenses != movEx {
+					t.Errorf("node %q: totals (%v/%v) do not match its movements (%v/%v)",
+						g.Category, g.Incomes, g.Expenses, movIn, movEx)
+				}
+
+				sumIn += g.Incomes
+				sumEx += g.Expenses
+			}
+
+			// The roll-up matches the nodes it was built from.
+			if res.Incomes != sumIn {
+				t.Errorf("response incomes %v != sum of nodes %v", res.Incomes, sumIn)
+			}
+			if res.Expenses != sumEx {
+				t.Errorf("response expenses %v != sum of nodes %v", res.Expenses, sumEx)
+			}
+			if res.Balance != res.Incomes-res.Expenses {
+				t.Errorf("response balance %v != incomes %v - expenses %v",
+					res.Balance, res.Incomes, res.Expenses)
+			}
+		})
+	}
+}
+
+// A category holding both types splits them inside its own node rather than
+// collapsing them, so the per-category figure stays truthful too.
+func TestListMovements_CategoryWithBothTypesSplitsThem(t *testing.T) {
+	// mockRepository returns whatever it holds regardless of the filter (the
+	// real narrowing is the SQL IN clause, covered in repository_test), so hand
+	// it only the movements of category 2.
+	var onlyCat2 []movement.Movement
+	for _, m := range mixedTypesRepo().movements {
+		if m.CategoryID == 2 {
+			onlyCat2 = append(onlyCat2, m)
+		}
+	}
+	svc := movement.NewService(&mockRepository{movements: onlyCat2})
+
+	res, err := svc.ListMovements(context.Background(), movement.Filter{
+		CategoryIDs: []int64{2},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(res.Groups) != 1 {
+		t.Fatalf("expected 1 group, got %d", len(res.Groups))
+	}
+
+	g := res.Groups[0]
+	if g.Expenses != 132400 {
+		t.Errorf("expenses = %v, want 132400", g.Expenses)
+	}
+	if g.Incomes != 12400 {
+		t.Errorf("incomes = %v, want 12400 (the refund)", g.Incomes)
+	}
+	// incomes - expenses = 12400 - 132400. Negative because the category spent
+	// more than the refund brought back, which is the same sign convention the
+	// balance module uses.
+	if g.Balance != -120000 {
+		t.Errorf("balance = %v, want -120000 (12400 income - 132400 expense)", g.Balance)
+	}
+}
+
+// The type filter still narrows the set, and the figures follow it: asking for
+// expenses only must leave incomes at zero.
+func TestListMovements_TypeFilterLeavesTheOtherSideZero(t *testing.T) {
+	repo := mixedTypesRepo()
+	// mockRepository does not apply the type filter itself (the real SQL does),
+	// so drive it by handing over only expenses.
+	var onlyE []movement.Movement
+	for _, m := range repo.movements {
+		if m.Type == "E" {
+			onlyE = append(onlyE, m)
+		}
+	}
+	svc := movement.NewService(&mockRepository{movements: onlyE})
+
+	typeE := "E"
+	res, err := svc.ListMovements(context.Background(), movement.Filter{Type: &typeE})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Incomes != 0 {
+		t.Errorf("incomes = %v, want 0 when filtering type=E", res.Incomes)
+	}
+	if res.Expenses != 201900 {
+		t.Errorf("expenses = %v, want 201900", res.Expenses)
+	}
+	if res.Balance != -201900 {
+		t.Errorf("balance = %v, want -201900", res.Balance)
 	}
 }

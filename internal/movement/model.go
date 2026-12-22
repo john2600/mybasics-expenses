@@ -55,19 +55,52 @@ type Filter struct {
 // the response group by group without special-casing the unfiltered request.
 const AllCategoriesLabel = "all_categories"
 
+// Totals splits a set of movements by type and nets them. Income ('I') and
+// expense ('E') are never added together: a single figure covering both is
+// meaningless, since the two move money in opposite directions. Balance is
+// always Incomes - Expenses, the same definition and sign the balance module
+// uses, so the two endpoints speak one vocabulary.
+type Totals struct {
+	Incomes  float64 `json:"incomes"`
+	Expenses float64 `json:"expenses"`
+	Balance  float64 `json:"balance"`
+}
+
+// add accumulates one movement into the right side and re-nets the balance, so
+// Balance cannot drift out of step with the two figures it is derived from.
+func (t *Totals) add(m Movement) {
+	if m.Type == "I" {
+		t.Incomes += m.Amount
+	} else {
+		t.Expenses += m.Amount
+	}
+	t.Balance = t.Incomes - t.Expenses
+}
+
+// addTotals folds one node's totals into an outer set, used to roll the groups
+// up into the response-level figures.
+func (t *Totals) addTotals(o Totals) {
+	t.Incomes += o.Incomes
+	t.Expenses += o.Expenses
+	t.Balance = t.Incomes - t.Expenses
+}
+
 // GroupedList is what listing movements returns: the nodes a client paints one
-// by one, plus the sum across all of them. Total is what the subtotals add up
-// to, so asking for restaurante and alimentacion answers "how much did these
-// two cost together" without the client adding the nodes up itself.
+// by one, plus the totals across all of them. The top-level figures are the sum
+// of the nodes', so asking for restaurante and alimentacion answers "how much
+// did these two cost together" in Expenses without the client adding anything up.
 type GroupedList struct {
-	Total  float64             `json:"total"`
+	Totals
 	Groups []GroupedByCategory `json:"groups"`
 }
 
-// GroupedByCategory holds movements grouped by category with a subtotal.
+// GroupedByCategory holds the movements of one category and their subtotals.
+// A category is not intrinsically income or expense — the type lives on the
+// movement, not on the category — so a node carries both figures even though in
+// practice most categories only ever see one of them.
 type GroupedByCategory struct {
-	Category  string     `json:"category"`
-	Total     float64    `json:"total"`
+	Category string `json:"category"`
+	Totals
 	Movements []Movement `json:"movements"`
 }
 

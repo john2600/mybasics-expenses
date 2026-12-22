@@ -19,12 +19,12 @@ import (
 // set, and records the arguments the handler passed down — which is how the
 // tests pin that the user id comes from the context and never from the client.
 type mockService struct {
-	movement   *Movement
-	grouped    []GroupedByCategory
-	grandTotal float64
-	expenses   *ExpenseList
-	summaries  []MonthlySummary
-	err        error
+	movement    *Movement
+	grouped     []GroupedByCategory
+	grandTotals Totals
+	expenses    *ExpenseList
+	summaries   []MonthlySummary
+	err         error
 
 	gotUserID int
 	gotID     int64
@@ -42,7 +42,7 @@ func (m *mockService) ListMovements(_ context.Context, f Filter) (*GroupedList, 
 	if m.err != nil {
 		return nil, m.err
 	}
-	return &GroupedList{Total: m.grandTotal, Groups: m.grouped}, nil
+	return &GroupedList{Totals: m.grandTotals, Groups: m.grouped}, nil
 }
 func (m *mockService) ListExpenses(_ context.Context, f Filter) (*ExpenseList, error) {
 	m.gotFilter = f
@@ -162,7 +162,9 @@ func TestHandlerCreate_WithoutAGuardIs401(t *testing.T) {
 // --- list -------------------------------------------------------------------
 
 func TestHandlerList_ParsesEveryFilterAndForcesTheUserScope(t *testing.T) {
-	svc := &mockService{grouped: []GroupedByCategory{{Category: "Alimentacion", Total: 100}}}
+	svc := &mockService{grouped: []GroupedByCategory{
+		{Category: "Alimentacion", Totals: Totals{Expenses: 100, Balance: -100}},
+	}}
 
 	rec := serve(t, svc, true, http.MethodGet,
 		"/movements?category_id=2&type=E&date_from=2026-07-01&date_to=2026-07-31&limit=5", "")
@@ -193,8 +195,8 @@ func TestHandlerList_ParsesEveryFilterAndForcesTheUserScope(t *testing.T) {
 
 func TestHandlerList_EmptyResultIsAnArrayNotNull(t *testing.T) {
 	// groups must be [] and never null: a null breaks clients that iterate the
-	// nodes directly, and total must still be present so the UI can render a
-	// zero instead of an empty header.
+	// nodes directly, and the figures must still be present so the UI can render
+	// zeros instead of an empty header.
 	rec := serve(t, &mockService{grouped: nil}, true, http.MethodGet, "/movements", "")
 
 	var got GroupedList
@@ -202,24 +204,24 @@ func TestHandlerList_EmptyResultIsAnArrayNotNull(t *testing.T) {
 	if got.Groups == nil {
 		t.Error("groups decoded to nil, want an empty array")
 	}
-	if got.Total != 0 {
-		t.Errorf("total = %v, want 0", got.Total)
+	if got.Incomes != 0 || got.Expenses != 0 || got.Balance != 0 {
+		t.Errorf("totals = %+v, want all zero", got.Totals)
 	}
 	if !strings.Contains(rec.Body.String(), `"groups":[]`) {
 		t.Errorf("body = %q, want an empty JSON array for groups", rec.Body.String())
 	}
 }
 
-// The response carries the sum across the nodes, so selecting two categories
-// answers "how much together" without the client adding anything up.
+// The response carries the figures across the nodes, so selecting two
+// categories answers "how much together" without the client adding anything up.
 func TestHandlerList_ReturnsGrandTotalAcrossGroups(t *testing.T) {
-	// The service computes the sum (covered in service_test); what this pins
-	// is that the handler serialises it alongside the nodes.
+	// The service computes them (covered in service_test); what this pins is
+	// that the handler serialises them alongside the nodes.
 	svc := &mockService{
-		grandTotal: 201900,
+		grandTotals: Totals{Expenses: 201900, Balance: -201900},
 		grouped: []GroupedByCategory{
-			{Category: "Alimentacion", Total: 132400},
-			{Category: "Restaurante", Total: 69500},
+			{Category: "Alimentacion", Totals: Totals{Expenses: 132400, Balance: -132400}},
+			{Category: "Restaurante", Totals: Totals{Expenses: 69500, Balance: -69500}},
 		},
 	}
 
@@ -231,8 +233,11 @@ func TestHandlerList_ReturnsGrandTotalAcrossGroups(t *testing.T) {
 	if len(got.Groups) != 2 {
 		t.Fatalf("groups = %d, want 2", len(got.Groups))
 	}
-	if got.Total != 201900 {
-		t.Errorf("total = %v, want 201900 (132400 + 69500)", got.Total)
+	if got.Expenses != 201900 {
+		t.Errorf("expenses = %v, want 201900 (132400 + 69500)", got.Expenses)
+	}
+	if got.Balance != -201900 {
+		t.Errorf("balance = %v, want -201900 (no income in the set)", got.Balance)
 	}
 }
 
