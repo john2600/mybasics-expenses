@@ -97,6 +97,31 @@ email-ingestion feature would need a migration to add them back.
   memory from the returned list. It accepts several `category_id` too, but stays
   flat — no per-category breakdown.
 
+## Email ingestion (Bancolombia)
+
+Movements are normally entered by hand. This is the one path that creates them
+without a human typing them in: it reads the bank's notification emails over
+IMAP, parses each transaction and saves it as a movement.
+
+| Method | Route | What it does |
+|---|---|---|
+| POST | `/ingestion/sync` | Full sync with the configured mailbox; returns `{processed, saved, errors, details}` |
+
+- **No authentication yet.** A `POST` that writes to the database and opens a
+  connection to a real mailbox. Local use only until the auth phase lands.
+- **Owner** comes from `INGESTION_USER_ID`, not from a session, for the same
+  reason.
+- **Deduplication** is per user: `(user_id, mail_uid, mail_message_id)`. An email
+  already ingested is skipped — not re-saved, not an error. Re-running over the
+  same mailbox saves nothing.
+- **Category** is assigned from a merchant keyword (44 rules compiled into the
+  binary), falling back to `INGESTION_CATEGORY_ID`.
+- **Type** comes from the bank's verb: `Compraste`/`Pagaste`/`Transferiste`/
+  `Retiraste` are expenses, `Recibiste` is income, and anything unrecognised
+  defaults to income.
+
+Full reference: [API_INGESTION.md](API_INGESTION.md).
+
 ## Fixed monthly income (config)
 
 Versioned fixed income + billing cut day. Each entry is valid from its month
