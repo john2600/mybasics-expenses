@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 
@@ -405,5 +406,80 @@ func TestInitIngestion_FailsWhenTheCategoriesCannotBeRead(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "categories") {
 		t.Errorf("err = %v, want it to name what failed", err)
+	}
+}
+
+func TestParseSinceTimeOfDay(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want time.Duration
+		nil_ bool
+	}{
+		{in: "06:00", want: 6 * time.Hour},
+		{in: "00:00", want: 0},
+		{in: "23:59", want: 23*time.Hour + 59*time.Minute},
+		{in: " 06:30 ", want: 6*time.Hour + 30*time.Minute}, // trimmed
+		// Unset means no window, which is the behaviour from before the window
+		// existed: sweep the whole mailbox.
+		{in: "", nil_: true},
+		// A malformed value must not become midnight — that would silently widen
+		// the window to the whole day instead of failing visibly.
+		{in: "6am", nil_: true},
+		{in: "25:00", nil_: true},
+		{in: "06:00:00", nil_: true},
+	} {
+		t.Run(tc.in, func(t *testing.T) {
+			got := parseSinceTimeOfDay(tc.in)
+			if tc.nil_ {
+				if got != nil {
+					t.Errorf("got %v, want nil (no window)", *got)
+				}
+				return
+			}
+			if got == nil {
+				t.Fatalf("got nil, want %v", tc.want)
+			}
+			if *got != tc.want {
+				t.Errorf("got %v, want %v", *got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIngestionLocation(t *testing.T) {
+	// The default is Colombia, not the machine's zone: the movements, the bank
+	// and the person reading them are all there, while the container is in UTC.
+	loc := ingestionLocation()
+	if loc.String() != "America/Bogota" {
+		t.Errorf("default location = %q, want America/Bogota", loc)
+	}
+
+	t.Setenv("INGESTION_TIMEZONE", "UTC")
+	if got := ingestionLocation(); got.String() != "UTC" {
+		t.Errorf("location = %q, want the configured UTC", got)
+	}
+
+	// An unknown zone must not take the machine's: it falls back to UTC, which
+	// is at least predictable, and logs why.
+	t.Setenv("INGESTION_TIMEZONE", "Mars/Olympus_Mons")
+	if got := ingestionLocation(); got != time.UTC {
+		t.Errorf("location = %q, want UTC as the fallback", got)
+	}
+}
+
+func TestIngestionConfig_CarriesTheWindow(t *testing.T) {
+	t.Setenv("INGESTION_SINCE_TIME", "06:00")
+	t.Setenv("INGESTION_TIMEZONE", "America/Bogota")
+
+	cfg := ingestionConfig()
+
+	if cfg.SinceTimeOfDay == nil {
+		t.Fatal("SinceTimeOfDay is nil, want the configured 06:00")
+	}
+	if *cfg.SinceTimeOfDay != 6*time.Hour {
+		t.Errorf("SinceTimeOfDay = %v, want 6h", *cfg.SinceTimeOfDay)
+	}
+	if cfg.Location == nil || cfg.Location.String() != "America/Bogota" {
+		t.Errorf("Location = %v, want America/Bogota", cfg.Location)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"os"
 	"strconv"
 	"strings"
@@ -246,12 +247,52 @@ func ingestionConfig() ingestion.Config {
 	}
 
 	return ingestion.Config{
-		FromEmails: strings.Split(getEnv("INGESTION_FROM", defaultIngestionFrom), ","),
-		Limit:      limit,
-		CategoryID: categoryID,
-		Mailbox:    getEnv("INGESTION_MAILBOX", "INBOX"),
-		UserID:     userID,
+		FromEmails:     strings.Split(getEnv("INGESTION_FROM", defaultIngestionFrom), ","),
+		Limit:          limit,
+		CategoryID:     categoryID,
+		Mailbox:        getEnv("INGESTION_MAILBOX", "INBOX"),
+		UserID:         userID,
+		SinceTimeOfDay: parseSinceTimeOfDay(getEnv("INGESTION_SINCE_TIME", "")),
+		Location:       ingestionLocation(),
 	}
+}
+
+// parseSinceTimeOfDay turns an "HH:MM" value into an offset from midnight, used
+// to narrow a run to the messages that arrived from that time today onward. An
+// empty or unparseable value returns nil, which means no window — the run sweeps
+// the whole mailbox, which is the behaviour this had before the window existed.
+func parseSinceTimeOfDay(v string) *time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return nil
+	}
+
+	t, err := time.Parse("15:04", v)
+	if err != nil {
+		log.Printf("ingestion: ignoring INGESTION_SINCE_TIME=%q: want HH:MM", v)
+		return nil
+	}
+
+	d := time.Duration(t.Hour())*time.Hour + time.Duration(t.Minute())*time.Minute
+	return &d
+}
+
+// ingestionLocation is the timezone the window is computed in. It is not
+// cosmetic: the container runs in UTC and the bank is in Colombia, so "today at
+// 06:00" read as container time is 01:00 local — and between 19:00 and midnight
+// local it is not even the same day. The image installs tzdata, so the zone
+// resolves; if it ever does not, this falls back to UTC and says so rather than
+// silently sweeping the wrong day.
+func ingestionLocation() *time.Location {
+	name := getEnv("INGESTION_TIMEZONE", "America/Bogota")
+
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		log.Printf("ingestion: timezone %q unavailable (%v); falling back to UTC, "+
+			"so INGESTION_SINCE_TIME will be read as UTC", name, err)
+		return time.UTC
+	}
+	return loc
 }
 
 // categoryIDsByName indexes categories by name for the resolver, which matches

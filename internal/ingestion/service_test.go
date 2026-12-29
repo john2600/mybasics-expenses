@@ -532,3 +532,220 @@ func TestSync_TakesTheDateFromTheBodyNotTheHeader(t *testing.T) {
 		t.Errorf("Date = %s, want the body's date", got)
 	}
 }
+
+// --- the time window --------------------------------------------------------
+
+var bogota = func() *time.Location {
+	loc, err := time.LoadLocation("America/Bogota")
+	if err != nil {
+		return time.FixedZone("-05", -5*60*60)
+	}
+	return loc
+}()
+
+func sinceTime(h, m int) *time.Duration {
+	d := time.Duration(h)*time.Hour + time.Duration(m)*time.Minute
+	return &d
+}
+
+// withClock builds a service whose "now" is pinned, so the window lands on a
+// known day without waiting for the clock.
+func withClock(repo movement.Repository, msgs []*mail.Message, cfg Config, now time.Time) (Service, *stubMailClient) {
+	client := &stubMailClient{messages: msgs}
+	svc := NewService(client, repo, cfg, nil)
+	svc.(*service).now = func() time.Time { return now }
+	return svc, client
+}
+
+// dated returns a parseable purchase whose envelope Date is t — that is the
+// timestamp the window compares against.
+func dated(uid uint32, t time.Time) *mail.Message {
+	m := msg(uid, "<"+t.Format("150405")+"@bank>", purchase("10.000,00", "TIENDA"), "Compraste")
+	m.Date = t
+	return m
+}
+
+func TestSync_WithoutAWindowSweepsEverything(t *testing.T) {
+	cfg := baseConfig() // SinceTimeOfDay stays nil
+	repo := &fakeMovementRepo{}
+	svc, client := withClock(repo, []*mail.Message{
+		dated(1, time.Date(2020, 1, 1, 3, 0, 0, 0, bogota)),
+	}, cfg, time.Date(2026, 12, 28, 20, 0, 0, 0, bogota))
+
+	res, err := svc.Sync(context.Background())
+	if err != nil {
+		t.Fatalf("Sync returned error: %v", err)
+	}
+
+	if !client.captured.DateFrom.IsZero() {
+		t.Errorf("DateFrom = %v, want no lower bound", client.captured.DateFrom)
+	}
+	if res.Saved != 1 || res.Skipped != 0 {
+		t.Errorf("got saved=%d skipped=%d, want a six-year-old message still ingested", res.Saved, res.Skipped)
+	}
+	if res.Window != "" {
+		t.Errorf("Window = %q, want it empty when no window applies", res.Window)
+	}
+}
+
+func TestSync_WindowKeepsOnlyWhatArrivedAfterIt(t *testing.T) {
+	cfg := baseConfig()
+	cfg.SinceTimeOfDay = sinceTime(6, 0)
+	cfg.Location = bogota
+
+	now := time.Date(2026, 12, 28, 20, 0, 0, 0, bogota)
+	repo := &fakeMovementRepo{}
+	svc, client := withClock(repo, []*mail.Message{
+		dated(1, time.Date(2026, 12, 28, 5, 59, 0, 0, bogota)), // one minute early
+		dated(2, time.Date(2026, 12, 28, 6, 0, 0, 0, bogota)),  // exactly 06:00 — included
+		dated(3, time.Date(2026, 12, 28, 14, 30, 0, 0, bogota)),
+		dated(4, time.Date(2026, 12, 27, 23, 0, 0, 0, bogota)), // yesterday
+	}, cfg, now)
+
+	res, err := svc.Sync(context.Background())
+	if err != nil {
+		t.Fatalf("Sync returned error: %v", err)
+	}
+
+	if res.Saved != 2 {
+		t.Errorf("Saved = %d, want the 06:00 and 14:30 messages", res.Saved)
+	}
+	if res.Skipped != 2 {
+		t.Errorf("Skipped = %d, want the 05:59 and yesterday ones", res.Skipped)
+	}
+	// Out of window is not a failure.
+	if res.Errors != 0 {
+		t.Errorf("Errors = %d, want skipping to be silent", res.Errors)
+	}
+	// processed counts candidates, so the skipped ones come off it.
+	if res.Processed != 2 {
+		t.Errorf("Processed = %d, want the skipped messages discounted", res.Processed)
+	}
+
+	// The fetch itself is narrowed too, so the server does most of the work.
+	wantFrom := time.Date(2026, 12, 28, 6, 0, 0, 0, bogota)
+	if !client.captured.DateFrom.Equal(wantFrom) {
+		t.Errorf("DateFrom = %v, want %v", client.captured.DateFrom, wantFrom)
+	}
+}
+
+// The window has to be computed in the configured zone, not the process's. The
+// container runs in UTC and the bank is in Colombia: at 20:00 in Bogota it is
+// already the next day in UTC, so reading "today" as container time would sweep
+// the wrong date entirely — the bug this test exists to prevent.
+func TestSync_WindowIsComputedInTheConfiguredTimezone(t *testing.T) {
+	cfg := baseConfig()
+	cfg.SinceTimeOfDay = sinceTime(6, 0)
+	cfg.Location = bogota
+
+	// 01:58 UTC on the 29th is 20:58 on the 28th in Bogota.
+	now := time.Date(2026, 12, 29, 1, 58, 0, 0, time.UTC)
+
+	repo := &fakeMovementRepo{}
+	svc, client := withClock(repo, []*mail.Message{
+		dated(1, time.Date(2026, 12, 28, 10, 0, 0, 0, bogota)), // today, after 06:00
+	}, cfg, now)
+
+	res, err := svc.Sync(context.Background())
+	if err != nil {
+		t.Fatalf("Sync returned error: %v", err)
+	}
+
+	gotDay := client.captured.DateFrom.In(bogota).Format("2006-01-02 15:04")
+	if gotDay != "2026-12-28 06:00" {
+		t.Errorf("window starts at %s, want 2026-12-28 06:00 — reading the clock in "+
+			"UTC would have produced the 29th", gotDay)
+	}
+	if res.Saved != 1 {
+		t.Errorf("Saved = %d, want today's message kept", res.Saved)
+	}
+}
+
+// Nil Location must not silently mean "the machine's zone": it means UTC, and
+// the caller is expected to set it.
+func TestSync_WindowFallsBackToUTCWithoutALocation(t *testing.T) {
+	cfg := baseConfig()
+	cfg.SinceTimeOfDay = sinceTime(6, 0)
+	cfg.Location = nil
+
+	now := time.Date(2026, 12, 28, 20, 0, 0, 0, time.UTC)
+	svc, client := withClock(&fakeMovementRepo{}, nil, cfg, now)
+
+	if _, err := svc.Sync(context.Background()); err != nil {
+		t.Fatalf("Sync returned error: %v", err)
+	}
+
+	want := time.Date(2026, 12, 28, 6, 0, 0, 0, time.UTC)
+	if !client.captured.DateFrom.Equal(want) {
+		t.Errorf("DateFrom = %v, want %v", client.captured.DateFrom, want)
+	}
+}
+
+// The window must follow the calendar, not the moment the process booted.
+func TestSync_WindowMovesWithTheDay(t *testing.T) {
+	cfg := baseConfig()
+	cfg.SinceTimeOfDay = sinceTime(6, 0)
+	cfg.Location = bogota
+
+	client := &stubMailClient{}
+	svc := NewService(client, &fakeMovementRepo{}, cfg, nil)
+
+	day := time.Date(2026, 12, 28, 20, 0, 0, 0, bogota)
+	svc.(*service).now = func() time.Time { return day }
+	if _, err := svc.Sync(context.Background()); err != nil {
+		t.Fatalf("Sync returned error: %v", err)
+	}
+	first := client.captured.DateFrom
+
+	svc.(*service).now = func() time.Time { return day.Add(24 * time.Hour) }
+	if _, err := svc.Sync(context.Background()); err != nil {
+		t.Fatalf("Sync returned error: %v", err)
+	}
+	second := client.captured.DateFrom
+
+	if !second.Equal(first.Add(24 * time.Hour)) {
+		t.Errorf("window went from %v to %v, want it to advance exactly one day", first, second)
+	}
+}
+
+// A message with no envelope Date cannot be placed in time. Dropping it would
+// lose a real movement over missing metadata, so it is kept and left to the
+// duplicate check.
+func TestSync_KeepsAMessageWithNoDate(t *testing.T) {
+	cfg := baseConfig()
+	cfg.SinceTimeOfDay = sinceTime(6, 0)
+	cfg.Location = bogota
+
+	m := msg(1, "<nodate@bank>", purchase("10.000,00", "TIENDA"), "Compraste") // Date stays zero
+	svc, _ := withClock(&fakeMovementRepo{}, []*mail.Message{m}, cfg,
+		time.Date(2026, 12, 28, 20, 0, 0, 0, bogota))
+
+	res, err := svc.Sync(context.Background())
+	if err != nil {
+		t.Fatalf("Sync returned error: %v", err)
+	}
+	if res.Saved != 1 {
+		t.Errorf("Saved = %d, want a message without a Date kept rather than dropped", res.Saved)
+	}
+}
+
+// The response has to say which window ran, so "nothing new" can be told apart
+// from "swept the wrong day".
+func TestSync_ReportsTheWindowItApplied(t *testing.T) {
+	cfg := baseConfig()
+	cfg.SinceTimeOfDay = sinceTime(6, 30)
+	cfg.Location = bogota
+
+	svc, _ := withClock(&fakeMovementRepo{}, nil, cfg,
+		time.Date(2026, 12, 28, 20, 0, 0, 0, bogota))
+
+	res, err := svc.Sync(context.Background())
+	if err != nil {
+		t.Fatalf("Sync returned error: %v", err)
+	}
+
+	want := time.Date(2026, 12, 28, 6, 30, 0, 0, bogota).Format(time.RFC3339)
+	if res.Window != want {
+		t.Errorf("Window = %q, want %q", res.Window, want)
+	}
+}

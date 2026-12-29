@@ -66,6 +66,12 @@ services:
       INGESTION_LIMIT: ${INGESTION_LIMIT:-3000}
       INGESTION_CATEGORY_ID: ${INGESTION_CATEGORY_ID:-10}
       INGESTION_USER_ID: ${INGESTION_USER_ID:-2}
+      # Narrows a run to the messages that arrived from this time of day onward,
+      # on the day the run happens. Empty sweeps the whole mailbox. The timezone
+      # is not cosmetic: this container runs in UTC, so without it "06:00" would
+      # mean 01:00 in Colombia and, late in the evening, the wrong day entirely.
+      INGESTION_SINCE_TIME: ${INGESTION_SINCE_TIME:-}
+      INGESTION_TIMEZONE: ${INGESTION_TIMEZONE:-America/Bogota}
     ports:
       # Same idea as the db port above — override with API_HOST_PORT in .env.
       - "${API_HOST_PORT:-8081}:8081"

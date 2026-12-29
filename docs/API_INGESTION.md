@@ -46,6 +46,8 @@ the configured mailbox.
     "processed": 12,
     "saved": 9,
     "errors": 1,
+    "skipped": 44,
+    "window": "2026-12-28T06:00:00-05:00",
     "details": [
       "uid=4821: no recognizable Bancolombia transaction found in body: ..."
     ]
@@ -55,10 +57,15 @@ the configured mailbox.
 
 | Field | Meaning |
 |---|---|
-| `processed` | New candidates found — emails already ingested are discounted |
+| `processed` | New candidates found — emails already ingested, and those outside the window, are discounted |
 | `saved` | Movements actually written in this run |
 | `errors` | Emails that could not be processed (parse failure or database error) |
+| `skipped` | Emails the server returned that fell before the window. Omitted when zero |
+| `window` | The lower bound this run applied. Omitted when no window is configured |
 | `details` | One message per failing email UID. Omitted entirely when there are none |
+
+`window` exists so a `saved: 0` can be read: it tells "nothing new arrived" apart
+from "the run swept the wrong day".
 
 ### `500 Internal Server Error`
 
@@ -128,6 +135,8 @@ rewrites no existing row.
 | `INGESTION_LIMIT` | `3000` | Ceiling on emails per run |
 | `INGESTION_CATEGORY_ID` | `10` | Fallback category when no rule matches ("Otros gastos") |
 | `INGESTION_USER_ID` | `2` | Owner of the saved movements, and the scope of the dedup check |
+| `INGESTION_SINCE_TIME` | *(empty)* | `HH:MM` — narrows a run to messages from that time of day onward, today. Empty sweeps the whole mailbox |
+| `INGESTION_TIMEZONE` | `America/Bogota` | The zone `INGESTION_SINCE_TIME` is read in |
 
 A malformed or non-positive `INGESTION_LIMIT`, `INGESTION_CATEGORY_ID` or
 `INGESTION_USER_ID` falls back to its default rather than becoming zero — a zero
@@ -187,6 +196,40 @@ only picked up after a restart**.
 Failing to read the categories aborts startup. The alternative — booting with an
 empty map — would send every ingested movement to the fallback category without
 saying so.
+
+### The time window
+
+`INGESTION_SINCE_TIME=06:00` limits a run to what arrived from six in the
+morning onward, on the day the run happens. It follows the calendar rather than
+the moment the process booted, so running it tomorrow means tomorrow from six.
+
+It is enforced in two places, because neither alone is enough:
+
+1. **At the server.** `DateFrom` becomes an IMAP `SEARCH SINCE`, so the mailbox
+   is narrowed before anything is downloaded. But `SINCE` has **day
+   granularity** — it cannot express a time of day.
+2. **Per message.** Anything the server returned from earlier in the day is
+   dropped by comparing the **envelope `Date`**, which carries a timezone, rather
+   than the time written in the body, which does not.
+
+A dropped message counts in `skipped`, comes off `processed`, and is **not** an
+error.
+
+> #### The timezone is not cosmetic
+>
+> The container runs in UTC; the bank, the movements and the person reading them
+> are in Colombia. Read in container time, `06:00` would mean 01:00 local — and
+> any evening after 19:00 local, UTC is already on the next date, so "today"
+> would resolve to the wrong day entirely and the run would find nothing.
+>
+> `INGESTION_TIMEZONE` defaults to `America/Bogota` for that reason. The image
+> installs `tzdata` (`Dockerfile:17`) so the zone resolves; if it ever cannot,
+> the code falls back to UTC and logs that it did, rather than silently sweeping
+> the wrong window.
+>
+> A message with no envelope `Date` cannot be placed in time, so it is kept
+> rather than dropped — losing a real movement over missing metadata would be
+> worse than ingesting one message early.
 
 ### Movement type
 
@@ -334,9 +377,10 @@ curl http://localhost:8082/api/v1/movements \
    long mailbox history can therefore report hundreds of `errors` — they are the
    non-transactional emails from the same sender.
 
-2. **No date window.** Every run re-downloads and re-parses the whole history the
-   sender filter matches, bounded only by `INGESTION_LIMIT`. `mail.Filter`
-   already supports `DateFrom`/`DateTo`; the ingestion simply does not fill them.
+2. **Without `INGESTION_SINCE_TIME`, there is no date window.** Every run
+   re-downloads and re-parses the whole history the sender filter matches,
+   bounded only by `INGESTION_LIMIT`. Setting the variable narrows both the
+   fetch and what gets saved; leaving it empty keeps the original behaviour.
 
 3. **The limit trims the oldest.** It applies to the merged results of all
    senders and keeps the newest. A history larger than `INGESTION_LIMIT` loses
@@ -396,7 +440,8 @@ different name.
 
 - Authentication on the endpoint, and taking the owner from the session instead
   of from configuration.
-- A date window, so a run stops re-reading the whole mailbox.
+- An upper bound on the window (`DateTo`), and windows spanning more than the
+  current day. `mail.Filter` supports both; only the lower bound is wired.
 - Separating "not a transaction" from "failed to save" in the `errors` count.
 - Deduplicating by transaction rather than by email.
 

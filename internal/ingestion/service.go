@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/jscodelab/mybasics-expenses/internal/mail"
 	"github.com/jscodelab/mybasics-expenses/internal/movement"
@@ -25,6 +26,22 @@ type Config struct {
 	// holds. Scoping the dedup by it is what keeps a second user's mailbox from
 	// colliding with this one's IMAP UIDs.
 	UserID int
+
+	// SinceTimeOfDay narrows a run to the messages that arrived from that time
+	// of day onward, on the day the run happens. nil means no window: the run
+	// sweeps the whole mailbox, bounded only by Limit.
+	//
+	// It is a time of day rather than a timestamp because the window has to be
+	// recomputed on every run: the process is long-lived, so a value fixed at
+	// startup would keep pointing at the day the API booted.
+	SinceTimeOfDay *time.Duration
+
+	// Location is the timezone the window is computed in. It matters more than
+	// it looks: the container runs in UTC while the bank, the movements and the
+	// person reading them are in Colombia, so "today at 06:00" in container time
+	// is 01:00 local — and for five hours a day it is not even the same day.
+	// Defaults to UTC when nil, which is almost never what you want.
+	Location *time.Location
 }
 
 // SyncResult summarizes the result of a sync run.
@@ -32,7 +49,12 @@ type SyncResult struct {
 	Processed int      `json:"processed"`
 	Saved     int      `json:"saved"`
 	Errors    int      `json:"errors"`
+	Skipped   int      `json:"skipped,omitempty"`
 	Details   []string `json:"details,omitempty"`
+
+	// Window echoes the lower bound a run applied, so a caller can tell "nothing
+	// new" apart from "swept the wrong day". Empty when no window was set.
+	Window string `json:"window,omitempty"`
 }
 
 // expenseTransactionTypes is the list of Bancolombia keywords that represent
@@ -60,6 +82,10 @@ type service struct {
 	movRepo    movement.Repository
 	cfg        Config
 	resolver   *CategoryResolver // nil → always uses cfg.CategoryID
+
+	// now is the clock, injectable so the window can be tested without waiting
+	// for a particular hour to come around.
+	now func() time.Time
 }
 
 // NewService creates an ingestion Service.
@@ -71,7 +97,25 @@ func NewService(mailClient mail.Client, movRepo movement.Repository, cfg Config,
 		movRepo:    movRepo,
 		cfg:        cfg,
 		resolver:   resolver,
+		now:        time.Now,
 	}
+}
+
+// windowStart returns the lower bound for this run: the configured time of day,
+// on today's date, in the configured timezone. The zero time means no window.
+func (s *service) windowStart() time.Time {
+	if s.cfg.SinceTimeOfDay == nil {
+		return time.Time{}
+	}
+
+	loc := s.cfg.Location
+	if loc == nil {
+		loc = time.UTC
+	}
+
+	now := s.now().In(loc)
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	return midnight.Add(*s.cfg.SinceTimeOfDay)
 }
 
 func (s *service) Sync(ctx context.Context) (*SyncResult, error) {
@@ -84,18 +128,38 @@ func (s *service) Sync(ctx context.Context) (*SyncResult, error) {
 		mailbox = "INBOX"
 	}
 
+	since := s.windowStart()
+
 	messages, err := s.mailClient.ListMessages(mail.Filter{
 		From:    s.cfg.FromEmails,
 		Mailbox: mailbox,
 		Limit:   uint32(limit),
+		// IMAP SEARCH SINCE has day granularity, so this narrows the fetch to
+		// the right day but not to the right hour. The time of day is enforced
+		// per message below.
+		DateFrom: since,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("fetching emails: %w", err)
 	}
 
 	result := &SyncResult{Processed: len(messages)}
+	if !since.IsZero() {
+		result.Window = since.Format(time.RFC3339)
+	}
 
 	for _, msg := range messages {
+		// What IMAP could not filter: anything the server returned from earlier
+		// in the day. The envelope Date is used rather than the time written in
+		// the body because it carries a timezone, so the comparison is exact.
+		if !since.IsZero() && !msg.Date.IsZero() && msg.Date.Before(since) {
+			result.Processed--
+			result.Skipped++
+			log.Printf("ingestion: skip uid=%d (before the window: %s)",
+				msg.UID, msg.Date.Format(time.RFC3339))
+			continue
+		}
+
 		parsed, err := ParseBancolombiaBody(msg.Body)
 		if err != nil {
 			result.Errors++
