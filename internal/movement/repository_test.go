@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,9 +50,10 @@ func TestCreate_InsertsScopedToUserAndReturnsTheStoredRow(t *testing.T) {
 	m := &Movement{CategoryID: 2, Type: "E", Amount: 42500, Description: "Weekly groceries", Date: testDate}
 
 	// The user id must be the first bound argument: ownership is set by the
-	// repository, never taken from the payload.
+	// repository, never taken from the payload. The last two are the mail
+	// provenance, nil for a movement entered by hand.
 	mock.ExpectExec(`(?s)INSERT INTO movements`).
-		WithArgs(7, int64(2), "E", 42500.0, "Weekly groceries", testDate, nil).
+		WithArgs(7, int64(2), "E", 42500.0, "Weekly groceries", testDate, nil, nil, nil).
 		WillReturnResult(sqlmock.NewResult(99, 1))
 
 	mock.ExpectQuery(`(?s)SELECT .+ FROM movements m`).
@@ -414,3 +416,62 @@ func TestMonthlySummary_WrapsScanError(t *testing.T) {
 // errStub is a plain error used where the test only cares that it is not
 // ErrNotFound, so the handler takes the generic branch.
 var errStub = errors.New("service failed")
+
+// --- IsAlreadyCreated -------------------------------------------------------
+
+func TestIsAlreadyCreated_ScopesTheLookupToTheOwner(t *testing.T) {
+	repo, mock, done := newRepoMock(t)
+	defer done()
+
+	// The user id has to be bound alongside the mail identifiers: an IMAP UID is
+	// only unique within one mailbox, so without the owner one user's inbox
+	// could mask another's messages as duplicates.
+	mock.ExpectQuery(`(?s)SELECT EXISTS`).
+		WithArgs(7, 4821, "<abc@bank>").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+
+	got, err := repo.IsAlreadyCreated(context.Background(), 7, 4821, "<abc@bank>")
+	if err != nil {
+		t.Fatalf("IsAlreadyCreated returned error: %v", err)
+	}
+	if !got {
+		t.Error("got false, want true for an email already ingested")
+	}
+}
+
+func TestIsAlreadyCreated_ReportsFalseForANewEmail(t *testing.T) {
+	repo, mock, done := newRepoMock(t)
+	defer done()
+
+	mock.ExpectQuery(`(?s)SELECT EXISTS`).
+		WithArgs(7, 99, "<new@bank>").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+
+	got, err := repo.IsAlreadyCreated(context.Background(), 7, 99, "<new@bank>")
+	if err != nil {
+		t.Fatalf("IsAlreadyCreated returned error: %v", err)
+	}
+	if got {
+		t.Error("got true, want false for an email never seen before")
+	}
+}
+
+// A failed check must surface as an error, never as "not a duplicate" — that
+// would re-insert a movement the database already holds.
+func TestIsAlreadyCreated_WrapsTheQueryError(t *testing.T) {
+	repo, mock, done := newRepoMock(t)
+	defer done()
+
+	mock.ExpectQuery(`(?s)SELECT EXISTS`).WillReturnError(errors.New("boom"))
+
+	got, err := repo.IsAlreadyCreated(context.Background(), 7, 1, "<x@bank>")
+	if err == nil {
+		t.Fatal("expected an error when the query fails")
+	}
+	if got {
+		t.Error("got true on a failed query, want false")
+	}
+	if !strings.Contains(err.Error(), "checking ingested movement") {
+		t.Errorf("err = %v, want it to name the operation", err)
+	}
+}

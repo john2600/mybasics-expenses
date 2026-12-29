@@ -33,6 +33,15 @@ func NewRouter(app *Application) http.Handler {
 		// New token-based authentication (legacy session login stays in users).
 		app.Security.Auth.RegisterRoutes(r)
 
+		// SECURITY — TODO: this endpoint is deliberately unauthenticated for
+		// now, and it must not stay that way outside local development. It is a
+		// POST that writes movements and opens a connection to a real mailbox,
+		// so anyone who can reach the port can trigger a full ingestion run.
+		// The owner of the saved movements comes from INGESTION_USER_ID rather
+		// than from a session, which is the other half of the same gap. Move it
+		// into the activated-user group below once the auth phase lands.
+		app.Ingestion.Handlers.RegisterRoutes(r)
+
 		// Two protected groups, split by how much the endpoint demands. Every
 		// guard feeds the same userIDKey, so handlers (RequireUserID) never care
 		// which one ran:

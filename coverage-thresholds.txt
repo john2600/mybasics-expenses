@@ -19,12 +19,20 @@ internal/analytics               90
 internal/security                90
 internal/users                   90
 internal/mailer                  90
+internal/ingestion               90
 
 # Below 90 on purpose — the uncovered statements need live infrastructure, not
 # more tests:
 #
 #   platform/database: the success path of NewMySQL returns only after a real
 #   Ping, so it needs a running MySQL. Both error paths are covered.
+#
+#   mail: the IMAP half of the package — dial, ListMessages, buildSeqSet and
+#   toMessage — only runs against a real server, and mocking the protocol would
+#   test the mock. The part that is pure parsing (extractTextBody, extractRawText,
+#   stripHTML, ParseTransactionType) is covered, and the threshold is set to pin
+#   that it stays covered rather than to claim the package is well tested. Raise
+#   it if the client is ever refactored behind an injectable connection.
 #
 #   cmd/api: main() and most of run() bind a port and block in
 #   ListenAndServe, and NewApp cannot get past initDataBase without a database.
@@ -34,4 +42,5 @@ internal/mailer                  90
 # Raise these two if the code is ever refactored to take an injected pool or a
 # listener.
 internal/platform/database       80
+internal/mail                    25
 cmd/api                          74

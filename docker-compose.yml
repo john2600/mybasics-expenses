@@ -54,6 +54,18 @@ services:
       SMTP_USERNAME: ${SMTP_USERNAME:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_FROM: ${SMTP_FROM:-MyBasics-Expenses <no-reply@mybasics.local>}
+      # Bancolombia email ingestion. IMAP_PASSWORD is a Gmail App Password — a
+      # real credential, so like the SMTP ones it lives only in a local .env
+      # (gitignored) and is substituted here. Never write it into this file.
+      IMAP_HOST: ${IMAP_HOST:-imap.gmail.com}
+      IMAP_PORT: ${IMAP_PORT:-993}
+      IMAP_USER: ${IMAP_USER:-}
+      IMAP_PASSWORD: ${IMAP_PASSWORD:-}
+      INGESTION_FROM: ${INGESTION_FROM:-notificacionesbancolombia.com,alertasynotificaciones@bancolombia.com.co}
+      INGESTION_MAILBOX: ${INGESTION_MAILBOX:-INBOX}
+      INGESTION_LIMIT: ${INGESTION_LIMIT:-3000}
+      INGESTION_CATEGORY_ID: ${INGESTION_CATEGORY_ID:-10}
+      INGESTION_USER_ID: ${INGESTION_USER_ID:-2}
     ports:
       # Same idea as the db port above — override with API_HOST_PORT in .env.
       - "${API_HOST_PORT:-8081}:8081"

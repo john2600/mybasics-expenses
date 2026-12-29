@@ -25,6 +25,13 @@ func (m *mockRepository) Create(_ context.Context, _ int, mv *movement.Movement)
 	return mv, nil
 }
 
+// IsAlreadyCreated exists to satisfy the Repository interface. The movement
+// service never calls it — only the ingestion service does — so it reports that
+// nothing has been ingested.
+func (m *mockRepository) IsAlreadyCreated(_ context.Context, _ int, _ uint32, _ string) (bool, error) {
+	return false, m.err
+}
+
 func (m *mockRepository) FindAll(_ context.Context, f movement.Filter) ([]movement.Movement, error) {
 	m.capturedFilter = f
 	return m.movements, m.err
