@@ -16,7 +16,7 @@ var parserTestCases = []struct {
 }{
 	{
 		name: "COP amount, digital service, Pattern B (time before date)",
-		body: "¡Listo!Todo salió bien con tus movimientosBancolombia: Compraste COP16.000,00 en\r\n" +
+		body: "¡Listo!Todo salió bien con tus movimientosMiBanco: Compraste COP16.000,00 en\r\n" +
 			"PRIME VIDEO DL, el 18:06 a las 08/02/2026. Esta compra esta asociada a T.Cred\r\n*3801.",
 		wantAmount: 16000.00,
 		wantDesc:   "PRIME VIDEO DL",
@@ -25,7 +25,7 @@ var parserTestCases = []struct {
 	},
 	{
 		name: "$ amount, supermarket, debit card, Pattern A",
-		body: "¡Listo! Todo salió bien con tus movimientos Bancolombia: Compraste $118.324,00\r\n" +
+		body: "¡Listo! Todo salió bien con tus movimientos MiBanco: Compraste $118.324,00\r\n" +
 			"en CARULLA CALLE 140 con tu T.Deb *6889, el 10/02/2026 a las 11:12.",
 		wantAmount: 118324.00,
 		wantDesc:   "CARULLA CALLE 140",
@@ -34,7 +34,7 @@ var parserTestCases = []struct {
 	},
 	{
 		name: "COP amount, rideshare, credit card, Pattern A",
-		body: "¡Listo! Todo salió bien con tus movimientos Bancolombia: Compraste COP13.773,00\r\n" +
+		body: "¡Listo! Todo salió bien con tus movimientos MiBanco: Compraste COP13.773,00\r\n" +
 			"en UBER RIDES con tu T.Cred *7439, el 11/02/2026 a las 18:12.",
 		wantAmount: 13773.00,
 		wantDesc:   "UBER RIDES",
@@ -43,7 +43,7 @@ var parserTestCases = []struct {
 	},
 	{
 		name: "$ amount, gas station, debit card, Pattern A",
-		body: "¡Listo! Todo salió bien con tus movimientos Bancolombia: Compraste $75.303,00 en\r\n" +
+		body: "¡Listo! Todo salió bien con tus movimientos MiBanco: Compraste $75.303,00 en\r\n" +
 			"MOBIL EDS UNO con tu T.Deb *6889, el 14/02/2026 a las 13:23.",
 		wantAmount: 75303.00,
 		wantDesc:   "MOBIL EDS UNO",
@@ -52,7 +52,7 @@ var parserTestCases = []struct {
 	},
 	{
 		name: "$ amount, multi-word description, debit card, Pattern A",
-		body: "¡Listo! Todo salió bien con tus movimientos Bancolombia: Compraste $211.744,00\r\n" +
+		body: "¡Listo! Todo salió bien con tus movimientos MiBanco: Compraste $211.744,00\r\n" +
 			"en LA PLAZA DE ANDRES con tu T.Deb *6889, el 14/02/2026 a las 16:14.",
 		wantAmount: 211744.00,
 		wantDesc:   "LA PLAZA DE ANDRES",
@@ -61,7 +61,7 @@ var parserTestCases = []struct {
 	},
 	{
 		name: "COP amount, streaming service, Pattern B (time before date)",
-		body: "¡Listo!Todo salió bien con tus movimientosBancolombia: Compraste COP18.500,00 en\r\n" +
+		body: "¡Listo!Todo salió bien con tus movimientosMiBanco: Compraste COP18.500,00 en\r\n" +
 			"SPOTIFY, el 19:02 a las 14/02/2026. Esta compra esta asociada a T.Cred *3801.",
 		wantAmount: 18500.00,
 		wantDesc:   "SPOTIFY",
@@ -70,7 +70,7 @@ var parserTestCases = []struct {
 	},
 	{
 		name: "$ amount, cinema, debit card, Pattern A",
-		body: "¡Listo! Todo salió bien con tus movimientos Bancolombia: Compraste $43.100,00 en\r\n" +
+		body: "¡Listo! Todo salió bien con tus movimientos MiBanco: Compraste $43.100,00 en\r\n" +
 			"CINEMAS PALATINO con tu T.Deb *6889, el 14/02/2026 a las 19:47.",
 		wantAmount: 43100.00,
 		wantDesc:   "CINEMAS PALATINO",
@@ -79,7 +79,7 @@ var parserTestCases = []struct {
 	},
 	{
 		name: "$ amount, incoming transfer, Pattern E",
-		body: "¡Listo! Todo salió bien con tus movimientos Bancolombia: Recibiste una\r\n" +
+		body: "¡Listo! Todo salió bien con tus movimientos MiBanco: Recibiste una\r\n" +
 			"transferencia por $650,000 de LEILA ALBARRACIN en tu cuenta **9881, el\r\n" +
 			"01/03/2026 a las 17:46.",
 		wantAmount: 650000.00,
@@ -89,7 +89,7 @@ var parserTestCases = []struct {
 	},
 	{
 		name: "$ amount, ATM withdrawal, debit card double asterisk, Pattern F",
-		body: "¡Listo! Todo salió bien con tus movimientos Bancolombia: Retiraste $100.000,00\r\n" +
+		body: "¡Listo! Todo salió bien con tus movimientos MiBanco: Retiraste $100.000,00\r\n" +
 			"en CARULLCL140 de tu T.Deb **6889 el 08/03/2026 a las 15:16.",
 		wantAmount: 100000.00,
 		wantDesc:   "CARULLCL140",
@@ -98,7 +98,7 @@ var parserTestCases = []struct {
 	},
 	{
 		name: "US amount format, bank transfer payment, Pattern G",
-		body: "¡Listo!Todo salió bien con tus movimientosBancolombia: Pagaste $3,221,000.00 a\r\n" +
+		body: "¡Listo!Todo salió bien con tus movimientosMiBanco: Pagaste $3,221,000.00 a\r\n" +
 			"Banco Davivienda S.A. Zona P desde tu producto *9881 el 05/03/2026 11:43:26.",
 		wantAmount: 3221000.00,
 		wantDesc:   "Banco Davivienda S.A. Zona P",
@@ -107,7 +107,7 @@ var parserTestCases = []struct {
 	},
 	{
 		name: "$ amount, outgoing account transfer, Pattern H",
-		body: "¡Listo! Todo salió bien con tus movimientos Bancolombia: Transferiste $980,000\r\n" +
+		body: "¡Listo! Todo salió bien con tus movimientos MiBanco: Transferiste $980,000\r\n" +
 			"desde tu cuenta *9881 a la cuenta *06800000888 el 30/03/2026 a las 11:35.",
 		wantAmount: 980000.00,
 		wantDesc:   "Transferencia a cuenta *06800000888",
@@ -116,7 +116,7 @@ var parserTestCases = []struct {
 	},
 	{
 		name: "$ large amount, outgoing account transfer, Pattern H",
-		body: "¡Listo! Todo salió bien con tus movimientos Bancolombia: Transferiste $3,290,000\r\n" +
+		body: "¡Listo! Todo salió bien con tus movimientos MiBanco: Transferiste $3,290,000\r\n" +
 			"desde tu cuenta *9881 a la cuenta *009547670 el 30/03/2026 a las 11:39.",
 		wantAmount: 3290000.00,
 		wantDesc:   "Transferencia a cuenta *009547670",
@@ -125,7 +125,7 @@ var parserTestCases = []struct {
 	},
 	{
 		name: "$ small amount, outgoing account transfer long account, Pattern H",
-		body: "¡Listo! Todo salió bien con tus movimientos Bancolombia: Transferiste $200,000\r\n" +
+		body: "¡Listo! Todo salió bien con tus movimientos MiBanco: Transferiste $200,000\r\n" +
 			"desde tu cuenta *9881 a la cuenta *166370091489 el 30/03/2026 a las 11:34.",
 		wantAmount: 200000.00,
 		wantDesc:   "Transferencia a cuenta *166370091489",
@@ -134,10 +134,10 @@ var parserTestCases = []struct {
 	},
 }
 
-func TestParseBancolombiaBody(t *testing.T) {
+func TestParseTransactionBody(t *testing.T) {
 	for _, tc := range parserTestCases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := ingestion.ParseBancolombiaBody(tc.body)
+			got, err := ingestion.ParseTransactionBody(tc.body)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -157,8 +157,8 @@ func TestParseBancolombiaBody(t *testing.T) {
 	}
 }
 
-func TestParseBancolombiaBody_Unrecognized(t *testing.T) {
-	_, err := ingestion.ParseBancolombiaBody("Este es un correo genérico sin transacción.")
+func TestParseTransactionBody_Unrecognized(t *testing.T) {
+	_, err := ingestion.ParseTransactionBody("Este es un correo genérico sin transacción.")
 	if err == nil {
 		t.Fatal("expected error for unrecognized body, got nil")
 	}
@@ -167,13 +167,13 @@ func TestParseBancolombiaBody_Unrecognized(t *testing.T) {
 // Patterns C and D had no coverage in the project this came from. C is a credit
 // card payment; D carries the bank's own typo ("Tranferiste") and, like B, puts
 // the time before the date.
-func TestParseBancolombiaBody_PatternC_CreditCardPayment(t *testing.T) {
-	body := "Bancolombia: Pagaste $120.000,00 en NETFLIX con tu T.Cred *4321, " +
+func TestParseTransactionBody_PatternC_CreditCardPayment(t *testing.T) {
+	body := "MiBanco: Pagaste $120.000,00 en NETFLIX con tu T.Cred *4321, " +
 		"el 15/07/2026 a las 10:30"
 
-	got, err := ingestion.ParseBancolombiaBody(body)
+	got, err := ingestion.ParseTransactionBody(body)
 	if err != nil {
-		t.Fatalf("ParseBancolombiaBody returned error: %v", err)
+		t.Fatalf("ParseTransactionBody returned error: %v", err)
 	}
 	if got.Amount != 120000 {
 		t.Errorf("Amount = %v, want 120000", got.Amount)
@@ -189,13 +189,13 @@ func TestParseBancolombiaBody_PatternC_CreditCardPayment(t *testing.T) {
 	}
 }
 
-func TestParseBancolombiaBody_PatternD_TransferWithTheBanksTypo(t *testing.T) {
+func TestParseTransactionBody_PatternD_TransferWithTheBanksTypo(t *testing.T) {
 	// "Tranferiste" is misspelled by the bank, and the time comes before the date.
-	body := "Bancolombia: Tranferiste $75.500,00 en NEQUI, el 14:05 a las 20/07/2026"
+	body := "MiBanco: Tranferiste $75.500,00 en NEQUI, el 14:05 a las 20/07/2026"
 
-	got, err := ingestion.ParseBancolombiaBody(body)
+	got, err := ingestion.ParseTransactionBody(body)
 	if err != nil {
-		t.Fatalf("ParseBancolombiaBody returned error: %v", err)
+		t.Fatalf("ParseTransactionBody returned error: %v", err)
 	}
 	if got.Amount != 75500 {
 		t.Errorf("Amount = %v, want 75500", got.Amount)
@@ -213,11 +213,11 @@ func TestParseBancolombiaBody_PatternD_TransferWithTheBanksTypo(t *testing.T) {
 
 // An unparseable date must fail rather than silently become the zero time, which
 // would land the movement in year 1.
-func TestParseBancolombiaBody_RejectsAnImpossibleDate(t *testing.T) {
-	body := "Bancolombia: Compraste $10.000,00 en TIENDA con tu T.Deb *1234, " +
+func TestParseTransactionBody_RejectsAnImpossibleDate(t *testing.T) {
+	body := "MiBanco: Compraste $10.000,00 en TIENDA con tu T.Deb *1234, " +
 		"el 45/13/2026 a las 10:30"
 
-	if _, err := ingestion.ParseBancolombiaBody(body); err == nil {
+	if _, err := ingestion.ParseTransactionBody(body); err == nil {
 		t.Fatal("expected an error for an impossible date")
 	}
 }

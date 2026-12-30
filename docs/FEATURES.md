@@ -67,10 +67,11 @@ Shared catalog of spending/income categories used to classify movements.
 
 ## Movements (income `I` / expense `E`)
 
-The single source of truth for financial data — the user records every movement
-manually. There are no email-ingestion columns on the table: `mail_uid` /
-`mail_message_id` were dropped along with the ingestion layer, so a future
-email-ingestion feature would need a migration to add them back.
+The single source of truth for financial data. Movements are normally recorded
+by hand; `migrations/000004_add_mail_source.up.sql` added `mail_uid` /
+`mail_message_id` back to the table so an ingested movement can record which
+email it came from. Both are `NULL` for anything a user typed in, and both are
+kept out of the JSON — see [Email ingestion](#email-ingestion).
 
 | Method | Route | Description |
 |---|---|---|
@@ -97,7 +98,7 @@ email-ingestion feature would need a migration to add them back.
   memory from the returned list. It accepts several `category_id` too, but stays
   flat — no per-category breakdown.
 
-## Email ingestion (Bancolombia)
+## Email ingestion
 
 Movements are normally entered by hand. This is the one path that creates them
 without a human typing them in: it reads the bank's notification emails over
@@ -105,8 +106,13 @@ IMAP, parses each transaction and saves it as a movement.
 
 | Method | Route | What it does |
 |---|---|---|
-| POST | `/ingestion/sync` | Full sync with the configured mailbox; returns `{processed, saved, errors, details}` |
+| POST | `/ingestion/sync` | Full sync with the configured mailbox; returns `{processed, saved, errors, skipped, window, details}` |
 
+- **Behind a feature flag that ships off** (`featureEnabled` in
+  `internal/ingestion/service.go`). While off the route answers `201` with
+  `{"message":"Not available"}` and contacts neither the mailbox nor the
+  database. The value lives in the business layer on purpose, so enabling it
+  takes a code change rather than an environment variable.
 - **No authentication yet.** A `POST` that writes to the database and opens a
   connection to a real mailbox. Local use only until the auth phase lands.
 - **Owner** comes from `INGESTION_USER_ID`, not from a session, for the same
@@ -174,5 +180,6 @@ Common analytics filter: `?months=` (size of the trailing window).
 - **Per-user data isolation:** every financial query is scoped by `user_id`.
 - **Consistent responses:** all handlers use the `Envelope` helpers; errors map to
   proper HTTP status codes (`400`, `401`, `403`, `404`, `500`).
-- **Manual entry only:** no automatic email ingestion (the ingestion modules and
-  their schema were removed; re-adding it would need a migration).
+- **Manual entry, plus gated ingestion:** users record movements by hand. Email
+  ingestion exists but ships disabled behind a feature flag, so in a default
+  deployment manual entry is still the only path that creates a movement.

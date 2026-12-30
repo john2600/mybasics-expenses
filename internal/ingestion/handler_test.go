@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -39,7 +40,7 @@ func post(t *testing.T, h http.Handler) *httptest.ResponseRecorder {
 
 func TestSync_ReturnsTheRunSummary(t *testing.T) {
 	svc := &stubService{result: &ingestion.SyncResult{Processed: 12, Saved: 9, Errors: 1,
-		Details: []string{"uid=4821: no recognizable Bancolombia transaction found"}}}
+		Details: []string{"uid=4821: no recognizable transaction found"}}}
 
 	rec := post(t, newTestServer(svc))
 
@@ -101,4 +102,55 @@ func contains(haystack, needle string) bool {
 		}
 	}
 	return false
+}
+
+// --- feature flag -----------------------------------------------------------
+
+// TestSync_AnswersNotAvailableWhileTheFeatureIsOff pins the wire contract the
+// frontend reads while ingestion is gated: a success status, a short message,
+// and no payload. The status is 201 by request, so that a caller can tell the
+// deployment is up; see docs/API_INGESTION.md.
+func TestSync_AnswersNotAvailableWhileTheFeatureIsOff(t *testing.T) {
+	svc := &stubService{err: ingestion.ErrFeatureDisabled}
+
+	rec := post(t, newTestServer(svc))
+
+	if rec.Code != http.StatusCreated {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusCreated)
+	}
+
+	var body struct {
+		Data    any    `json:"data"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+		t.Fatalf("decoding body: %v", err)
+	}
+	if body.Message != "Not available" {
+		t.Errorf("message = %q, want %q", body.Message, "Not available")
+	}
+	if body.Data != nil {
+		t.Errorf("data = %v, want nothing: a gated feature reports no run", body.Data)
+	}
+	// The sentinel must not reach the client as an error: the caller is not
+	// looking at a failure, and the wording stays out of the error channel.
+	if body.Error != "" {
+		t.Errorf("error = %q, want empty", body.Error)
+	}
+}
+
+// TestSync_DoesNotLeakWhyTheFeatureIsOff guards the one thing that would make
+// this endpoint useful to someone probing it: the response must say nothing
+// about the mailbox, the configured user or the flag itself.
+func TestSync_DoesNotLeakWhyTheFeatureIsOff(t *testing.T) {
+	svc := &stubService{err: ingestion.ErrFeatureDisabled}
+
+	rec := post(t, newTestServer(svc))
+
+	for _, leak := range []string{"mailbox", "imap", "flag", "disabled", "user", "feature"} {
+		if strings.Contains(strings.ToLower(rec.Body.String()), leak) {
+			t.Errorf("response body mentions %q: %s", leak, rec.Body.String())
+		}
+	}
 }

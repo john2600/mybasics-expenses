@@ -419,7 +419,7 @@ shared**.
 ### Ingestion
 | Method | Route                    | Description                                      |
 |--------|--------------------------|--------------------------------------------------|
-| POST   | `/ingestion/sync`        | Reads Bancolombia notification emails and saves them as movements — **no authentication yet** |
+| POST   | `/ingestion/sync`        | Reads transaction notification emails and saves them as movements — **no authentication yet** |
 
 Filters for `GET /movements`: `category_id`, `type`, `date_from`, `date_to`, `limit`.
 

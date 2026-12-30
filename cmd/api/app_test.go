@@ -311,10 +311,13 @@ func TestIngestionConfig_ReadsTheEnvironment(t *testing.T) {
 func TestIngestionConfig_FallsBackToTheDefaults(t *testing.T) {
 	cfg := ingestionConfig()
 
-	// The sender default is a domain, not a full address, so the bank moving
-	// its alerts to a new subdomain does not silently stop the ingestion.
-	if !strings.Contains(cfg.FromEmails[0], "notificacionesbancolombia.com") {
-		t.Errorf("FromEmails = %v, want the bank domain by default", cfg.FromEmails)
+	// There is deliberately no default sender: naming one would tie this
+	// component to a particular institution, and an empty list is matched as an
+	// empty substring, which every message satisfies. The service refuses to run
+	// without senders rather than sweeping the mailbox — see
+	// ingestion.ErrNoSenderConfigured.
+	if len(cfg.FromEmails) != 0 {
+		t.Errorf("FromEmails = %v, want none without INGESTION_FROM", cfg.FromEmails)
 	}
 	if cfg.Limit != 3000 {
 		t.Errorf("Limit = %d, want the 3000 default", cfg.Limit)
@@ -481,5 +484,34 @@ func TestIngestionConfig_CarriesTheWindow(t *testing.T) {
 	}
 	if cfg.Location == nil || cfg.Location.String() != "America/Bogota" {
 		t.Errorf("Location = %v, want America/Bogota", cfg.Location)
+	}
+}
+
+func TestParseFromEmails(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want []string
+	}{
+		{"empty yields nothing, never an empty entry", "", nil},
+		{"only separators yield nothing", ",,  ,", nil},
+		{"one domain", "alerts.example.com", []string{"alerts.example.com"}},
+		{"several, trimmed", " a.example.com , b.example.org ",
+			[]string{"a.example.com", "b.example.org"}},
+		{"blank entries are dropped", "a.example.com,,b.example.org",
+			[]string{"a.example.com", "b.example.org"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := parseFromEmails(tc.raw)
+			if len(got) != len(tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Errorf("[%d] = %q, want %q", i, got[i], tc.want[i])
+				}
+			}
+		})
 	}
 }

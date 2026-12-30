@@ -1,4 +1,4 @@
-# Email ingestion — Bancolombia
+# Email ingestion
 
 Reads the bank's notification emails from an IMAP mailbox, parses each
 transaction and saves it as a `movement`. Duplicates are skipped and a category
@@ -7,9 +7,84 @@ is assigned from the merchant name.
 Movements in this project are otherwise entered by hand. This is the one path
 that creates them without a human typing them in.
 
+> **This feature ships behind a flag that is off.** The endpoint answers
+> `201` with `Not available` and touches nothing until it is enabled in
+> code — see [Feature flag](#feature-flag--off-by-default).
+
 Ported from the `myexpenses` project. The parsing is identical; what changed is
 ownership, because this project has users and that one did not. See
 [Differences from the source project](#differences-from-the-source-project).
+
+---
+
+## Feature flag — off by default
+
+The whole feature is gated by a flag that **ships off**:
+
+```go
+// internal/ingestion/service.go
+var featureEnabled = false
+```
+
+While it is off, `POST /api/v1/ingestion/sync` stays registered and answers,
+but declines to do the work:
+
+```http
+HTTP/1.1 201 Created
+Content-Type: application/json
+
+{"message":"Not available"}
+```
+
+### What "off" actually means
+
+The gate is the first statement in `Sync`, in the business layer, so off is a
+real stop rather than a filter on the result:
+
+| | Flag off | Flag on |
+|---|---|---|
+| Route registered | yes | yes |
+| Mailbox contacted | **no** | yes |
+| Movements written | **no** | yes |
+| Duplicate checks run | **no** | yes |
+| Typical response time | ~0.6 ms | ~2.5 s |
+
+That last row is the easiest way to confirm the gate from outside: a gated call
+returns before any network round trip to IMAP can happen.
+
+### Why the value lives in the business layer
+
+It is deliberately **not** read from the environment or from `Config`. Enabling
+it takes a code change and a deploy, so it cannot be flipped by whoever edits
+the deployment configuration or sets an environment variable.
+
+That is the point while the endpoint has no authentication (see the warning
+under [Endpoint](#endpoint)): the switch for a POST that
+writes movements and opens a real mailbox belongs with the people who can read
+this code, not with anyone who can reach the config.
+
+The flag is **containment, not authentication**. It stops the feature from
+being used; it does not stop the endpoint from being reached. Authentication is
+still owed.
+
+### Turning it on
+
+Change the default to `true`, rebuild, deploy. `TestFeatureFlag_ShipsOff`
+fails on purpose when the committed default is `true`, so flipping it for a
+local experiment cannot be committed by accident.
+
+For a one-off local run, prefer editing the value, rebuilding and reverting it,
+rather than removing the test.
+
+### On the 201
+
+`201 Created` is what this endpoint was specified to return, so that a caller
+can confirm the deployment is up. Note that nothing is created, and no
+`Location` header is sent, so the status is not accurate in the HTTP sense —
+`200 OK` would carry the same "service is alive" signal honestly, and `503` or
+`501` would describe the state. The response is a one-line change in
+`internal/ingestion/handler.go` if that is ever revisited; the test
+`TestSync_AnswersNotAvailableWhileTheFeatureIsOff` pins the current contract.
 
 ---
 
@@ -49,7 +124,7 @@ the configured mailbox.
     "skipped": 44,
     "window": "2026-12-28T06:00:00-05:00",
     "details": [
-      "uid=4821: no recognizable Bancolombia transaction found in body: ..."
+      "uid=4821: no recognizable transaction found in body: ..."
     ]
   }
 }
@@ -130,7 +205,7 @@ rewrites no existing row.
 | `IMAP_PORT` | `993` | IMAP port (TLS) |
 | `IMAP_USER` | *(empty)* | Mailbox account |
 | `IMAP_PASSWORD` | *(empty)* | **Gmail App Password**, not the account password |
-| `INGESTION_FROM` | `notificacionesbancolombia.com,alertasynotificaciones@bancolombia.com.co` | Accepted senders, comma separated |
+| `INGESTION_FROM` | *(empty — **required**)* | Accepted senders, comma separated. With none set, `Sync` returns `ErrNoSenderConfigured` rather than reading the mailbox |
 | `INGESTION_MAILBOX` | `INBOX` | IMAP folder to read |
 | `INGESTION_LIMIT` | `3000` | Ceiling on emails per run |
 | `INGESTION_CATEGORY_ID` | `10` | Fallback category when no rule matches ("Otros gastos") |
@@ -149,9 +224,13 @@ SMTP credentials already use. **Never write it into a tracked file.**
 ### The sender filter matches substrings
 
 The IMAP `HEADER From` criterion compares **substrings**, not whole addresses.
-That is why `INGESTION_FROM` holds *domains*: `notificacionesbancolombia.com`
-covers `an.notificacionesbancolombia.com`, `ayn.notificacionesbancolombia.com`
-and any subdomain the bank adopts later.
+That is why `INGESTION_FROM` holds *domains*: `notifications.example.com`
+covers `an.notifications.example.com`, `ayn.notifications.example.com` and any
+subdomain the sender adopts later.
+
+It is also why an **empty** list is refused instead of defaulted. An empty
+substring matches every message, so a blank `INGESTION_FROM` would turn the
+filter into "read the whole mailbox".
 
 This matters. In October 2026 the bank moved its alerts from the `an.` subdomain
 to `ayn.`. The filter named a full address, the `SEARCH` stopped matching, and
@@ -172,7 +251,7 @@ IMAP mailbox
 mail.Client.ListMessages()     filters by sender and count — no date window
     │
     ▼
-ParseBancolombiaBody()         eight regex patterns; amount, merchant, date, hour
+ParseTransactionBody()         eight regex patterns; amount, merchant, date, hour
     │
     ▼
 IsAlreadyCreated()             skip if this user already ingested this email
@@ -242,8 +321,9 @@ error.
 | Anything else | Income (`I`) |
 
 **The fallback is income, and that is a trap worth knowing about.** The regex
-requires the literal `Bancolombia:` before the verb. If the bank changes its
-template, the verb stops matching, `ParseTransactionType` returns
+requires *some* issuer prefix before the verb — any word followed by a colon,
+not a particular institution. If the sender changes its template so the verb no
+longer follows a prefix, the verb stops matching, `ParseTransactionType` returns
 `No Especificada`, and purchases start being booked as **income** — silently,
 with no error. A template change should fail loudly instead; it does not.
 `TestResolveMovementType` pins the current behaviour so a change to it is at

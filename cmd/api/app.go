@@ -219,12 +219,32 @@ func (app *Application) initSecurity() {
 	app.Security.Auth = security.NewAuthHandler(app.Tokens.Services)
 }
 
-// defaultIngestionFrom lists the senders whose notification emails are read.
-// These are domains, not full addresses, because the IMAP `HEADER From`
-// criterion matches by substring: a domain keeps working when the bank moves
-// its alerts to a new subdomain, which it has done before and which silently
-// froze the ingestion for two weeks when the filter named a full address.
-const defaultIngestionFrom = "notificacionesbancolombia.com,alertasynotificaciones@bancolombia.com.co"
+// parseFromEmails reads the accepted senders from a comma-separated list.
+//
+// There is no default on purpose. Which institution sends the notifications is
+// not something this code knows: the component parses notification emails, and
+// naming a particular sender here would tie it to one. The value comes from
+// INGESTION_FROM instead, which is where an institution's identity belongs.
+//
+// Entries are expected to be domains rather than full addresses, because the
+// IMAP `HEADER From` criterion matches by substring: a domain keeps working
+// when the sender moves its alerts to a new subdomain, which has happened
+// before and silently froze the ingestion for two weeks when the filter named
+// a full address.
+//
+// Empty entries are dropped and an empty list yields nil rather than [""].
+// That distinction matters: an empty substring matches *every* sender, so a
+// blank INGESTION_FROM would otherwise turn the sender filter into "read the
+// whole mailbox". The service refuses to run without senders instead.
+func parseFromEmails(raw string) []string {
+	var out []string
+	for _, e := range strings.Split(raw, ",") {
+		if e = strings.TrimSpace(e); e != "" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
 
 // ingestionConfig reads the ingestion parameters from the environment.
 // Kept separate from initIngestion so the parsing is testable without a
@@ -247,7 +267,7 @@ func ingestionConfig() ingestion.Config {
 	}
 
 	return ingestion.Config{
-		FromEmails:     strings.Split(getEnv("INGESTION_FROM", defaultIngestionFrom), ","),
+		FromEmails:     parseFromEmails(getEnv("INGESTION_FROM", "")),
 		Limit:          limit,
 		CategoryID:     categoryID,
 		Mailbox:        getEnv("INGESTION_MAILBOX", "INBOX"),

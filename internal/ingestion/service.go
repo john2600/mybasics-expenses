@@ -57,7 +57,7 @@ type SyncResult struct {
 	Window string `json:"window,omitempty"`
 }
 
-// expenseTransactionTypes is the list of Bancolombia keywords that represent
+// expenseTransactionTypes is the list of notification keywords that represent
 // outgoing money (gastos). Anything not in this list is treated as income.
 var expenseTransactionTypes = []string{"Compraste", "Pagaste", "Transferiste", "Retiraste"}
 
@@ -72,7 +72,22 @@ func resolveMovementType(transactionType string) string {
 	return "I"
 }
 
-// Service reads Bancolombia notification emails and saves them as movements.
+// Service reads transaction notification emails and saves them as movements.
+// featureEnabled gates the whole email-ingestion feature.
+//
+// It lives here, in the business layer, and is deliberately NOT read from the
+// environment or from Config. Enabling it therefore takes a code change and a
+// deploy: it cannot be flipped by whoever edits the deployment configuration or
+// sets an environment variable. That is the point. Sync is a POST that writes
+// movements and opens a connection to a real mailbox, and it carries no
+// authentication yet (see cmd/api/router.go), so while that is true the switch
+// belongs with the people who can read this code rather than with anyone who
+// can reach the config.
+//
+// It is a var rather than a const only so the tests can exercise both states.
+// Nothing in the running program ever writes to it.
+var featureEnabled = false
+
 type Service interface {
 	Sync(ctx context.Context) (*SyncResult, error)
 }
@@ -119,6 +134,20 @@ func (s *service) windowStart() time.Time {
 }
 
 func (s *service) Sync(ctx context.Context) (*SyncResult, error) {
+	// Checked before anything else on purpose: with the feature off no mailbox
+	// is contacted and no movement is written, so turning it off is a real stop
+	// rather than a filter applied to the result.
+	if !featureEnabled {
+		return nil, ErrFeatureDisabled
+	}
+
+	// Checked before the fetch for the same reason as the flag: an empty sender
+	// list is matched as an empty substring, which every message satisfies, so
+	// running anyway would sweep the whole mailbox rather than the notifications.
+	if len(s.cfg.FromEmails) == 0 {
+		return nil, ErrNoSenderConfigured
+	}
+
 	limit := s.cfg.Limit
 	if limit <= 0 {
 		limit = 3000
@@ -160,7 +189,7 @@ func (s *service) Sync(ctx context.Context) (*SyncResult, error) {
 			continue
 		}
 
-		parsed, err := ParseBancolombiaBody(msg.Body)
+		parsed, err := ParseTransactionBody(msg.Body)
 		if err != nil {
 			result.Errors++
 			result.Details = append(result.Details,

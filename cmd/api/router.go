@@ -40,6 +40,13 @@ func NewRouter(app *Application) http.Handler {
 		// The owner of the saved movements comes from INGESTION_USER_ID rather
 		// than from a session, which is the other half of the same gap. Move it
 		// into the activated-user group below once the auth phase lands.
+		//
+		// What makes it safe to deploy meanwhile is the feature flag in
+		// internal/ingestion/service.go, which ships off: the route stays
+		// registered and answers, but Sync declines before reaching the mailbox
+		// or the database. The flag is containment, not authentication — it
+		// stops the feature from being used, not the endpoint from being
+		// reached — so it does not remove the TODO above.
 		app.Ingestion.Handlers.RegisterRoutes(r)
 
 		// Two protected groups, split by how much the endpoint demands. Every

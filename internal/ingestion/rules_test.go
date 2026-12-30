@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// The 44 rules ship compiled into the binary, so a malformed categorias.json
+// The rules ship compiled into the binary, so a malformed categorias.json
 // breaks categorisation at runtime with no file to inspect. This is the test
 // that keeps that file honest.
 func TestDefaultRules_LoadsTheEmbeddedFile(t *testing.T) {

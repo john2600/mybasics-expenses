@@ -278,7 +278,7 @@ func extractTextBody(r io.Reader) (string, error) {
 }
 
 // extractRawText is a fallback extractor that searches the raw email content
-// for Bancolombia transaction text when the MIME parser returns empty.
+// for transaction text when the MIME parser returns empty.
 // It strips HTML tags from the raw content and returns the cleaned text.
 func extractRawText(raw string) string {
 	// Normalize line endings.

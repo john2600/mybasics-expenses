@@ -33,7 +33,7 @@ func TestStripHTML_CollapsesWhitespace(t *testing.T) {
 }
 
 func TestExtractTextBody_PlainText(t *testing.T) {
-	raw := "From: test@test.com\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nBancolombia: Compraste $20.395,00 en FARMATODO"
+	raw := "From: test@test.com\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nMiBanco: Compraste $20.395,00 en FARMATODO"
 	got, err := extractTextBody(strings.NewReader(raw))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -44,7 +44,7 @@ func TestExtractTextBody_PlainText(t *testing.T) {
 }
 
 func TestExtractTextBody_HTMLFallback(t *testing.T) {
-	raw := "From: test@test.com\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html><body><p>Bancolombia: Compraste $20.395,00 en <b>FARMATODO CEDRITOS N</b> con tu T.Deb *6889, el 12/04/2026 a las 08:36.</p></body></html>"
+	raw := "From: test@test.com\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html><body><p>MiBanco: Compraste $20.395,00 en <b>FARMATODO CEDRITOS N</b> con tu T.Deb *6889, el 12/04/2026 a las 08:36.</p></body></html>"
 	got, err := extractTextBody(strings.NewReader(raw))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -69,7 +69,7 @@ func TestExtractTextBody_PrefersPlainOverHTML(t *testing.T) {
 }
 
 func TestExtractRawText_HTML(t *testing.T) {
-	raw := "<html><body><p>Bancolombia: Compraste $20.395,00 en FARMATODO CEDRITOS N con tu T.Deb *6889, el 12/04/2026 a las 08:36.</p></body></html>"
+	raw := "<html><body><p>MiBanco: Compraste $20.395,00 en FARMATODO CEDRITOS N con tu T.Deb *6889, el 12/04/2026 a las 08:36.</p></body></html>"
 	got := extractRawText(raw)
 	if !strings.Contains(got, "FARMATODO CEDRITOS N") {
 		t.Errorf("expected transaction text, got %q", got)
@@ -80,7 +80,7 @@ func TestExtractRawText_HTML(t *testing.T) {
 }
 
 func TestExtractRawText_PlainFallback(t *testing.T) {
-	raw := "Bancolombia: Compraste $20.395,00 en FARMATODO CEDRITOS N con tu T.Deb *6889"
+	raw := "MiBanco: Compraste $20.395,00 en FARMATODO CEDRITOS N con tu T.Deb *6889"
 	got := extractRawText(raw)
 	if !strings.Contains(got, "FARMATODO") {
 		t.Errorf("expected plain text, got %q", got)

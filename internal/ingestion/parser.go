@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// ParsedMovement holds data extracted from a Bancolombia notification email.
+// ParsedMovement holds data extracted from a transaction notification email.
 type ParsedMovement struct {
 	Amount      float64
 	Description string
@@ -65,9 +65,9 @@ var (
 	)
 )
 
-// ParseBancolombiaBody extracts a movement from a Bancolombia notification email body.
+// ParseTransactionBody extracts a movement from a notification email body.
 // Returns an error if no recognizable transaction pattern is found.
-func ParseBancolombiaBody(body string) (*ParsedMovement, error) {
+func ParseTransactionBody(body string) (*ParsedMovement, error) {
 	// Normalize line breaks so the regex can match across wrapped lines.
 	normalized := strings.ReplaceAll(body, "\r\n", " ")
 	normalized = strings.ReplaceAll(normalized, "\n", " ")
@@ -114,7 +114,7 @@ func ParseBancolombiaBody(body string) (*ParsedMovement, error) {
 		return buildParsed(m[1], "Transferencia a cuenta *"+m[2], m[3], m[4])
 	}
 
-	return nil, fmt.Errorf("no recognizable Bancolombia transaction found in body: %s", body)
+	return nil, fmt.Errorf("no recognizable transaction found in body: %s", body)
 }
 
 func buildParsed(rawAmount, description, rawDate, rawHour string) (*ParsedMovement, error) {
@@ -142,7 +142,7 @@ func buildParsed(rawAmount, description, rawDate, rawHour string) (*ParsedMoveme
 	}, nil
 }
 
-// parseAmount converts a Bancolombia amount string to float64.
+// parseAmount converts a notification amount string to float64.
 // Three formats are handled:
 //   - Colombian: "16.000,00"    → dot=thousands, comma=decimal   → 16000.00
 //   - US/PSE:    "3,221,000.00" → comma=thousands, dot=decimal   → 3221000.00

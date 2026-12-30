@@ -90,7 +90,7 @@ func (f *fakeMovementRepo) MonthlySummary(context.Context, int) ([]movement.Mont
 
 // purchase builds a notification body the parser recognises (pattern A).
 func purchase(amount, merchant string) string {
-	return "Bancolombia: Compraste $" + amount + " en " + merchant +
+	return "MiBanco: Compraste $" + amount + " en " + merchant +
 		" con tu T.Deb *1234, el 15/07/2026 a las 10:30"
 }
 
@@ -410,7 +410,12 @@ func TestSync_PassesTheConfiguredFilterToTheMailClient(t *testing.T) {
 }
 
 func TestSync_AppliesDefaultsForAnUnsetLimitAndMailbox(t *testing.T) {
-	svc, client := newService(&fakeMovementRepo{}, nil, Config{UserID: testUser})
+	// A sender is set because it is now required; what this test is about is
+	// the Limit and Mailbox defaults, not the sender filter.
+	svc, client := newService(&fakeMovementRepo{}, nil, Config{
+		UserID:     testUser,
+		FromEmails: []string{"alerts@bank.example"},
+	})
 
 	if _, err := svc.Sync(context.Background()); err != nil {
 		t.Fatalf("Sync returned error: %v", err)
@@ -497,7 +502,7 @@ func TestResolveMovementType(t *testing.T) {
 
 func TestSync_BooksAReceivedTransferAsIncome(t *testing.T) {
 	repo := &fakeMovementRepo{}
-	body := "Bancolombia: Recibiste una transferencia por $500.000,00 de JUAN PEREZ " +
+	body := "MiBanco: Recibiste una transferencia por $500.000,00 de JUAN PEREZ " +
 		"en tu cuenta **1234, el 15/07/2026 a las 09:00"
 	svc, _ := newService(repo, []*mail.Message{
 		msg(1, "<a@bank>", body, "Recibiste"),
