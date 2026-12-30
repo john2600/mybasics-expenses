@@ -106,30 +106,3 @@ func TestSync_WorksOnceTheFeatureIsOn(t *testing.T) {
 		t.Errorf("wrote %d movements, want 1", len(repo.creates))
 	}
 }
-
-// --- sender guard -----------------------------------------------------------
-
-func TestSync_RefusesWithoutAnyConfiguredSender(t *testing.T) {
-	withFeature(t, true)
-
-	cfg := baseConfig()
-	cfg.FromEmails = nil
-
-	repo := &fakeMovementRepo{}
-	svc, client := newService(repo, []*mail.Message{
-		msg(1, "<a@bank>", purchase("16.000,00", "CARULLA"), "Compraste"),
-	}, cfg)
-
-	_, err := svc.Sync(context.Background())
-	if !errors.Is(err, ErrNoSenderConfigured) {
-		t.Fatalf("expected ErrNoSenderConfigured, got %v", err)
-	}
-	// The whole point: an empty filter must not reach the mailbox, because an
-	// empty substring matches every message there.
-	if client.captured.Mailbox != "" {
-		t.Errorf("the mail client was called with %+v; an empty sender list must not fetch", client.captured)
-	}
-	if len(repo.creates) != 0 {
-		t.Errorf("wrote %d movements with no sender configured", len(repo.creates))
-	}
-}

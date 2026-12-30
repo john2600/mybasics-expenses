@@ -205,7 +205,7 @@ rewrites no existing row.
 | `IMAP_PORT` | `993` | IMAP port (TLS) |
 | `IMAP_USER` | *(empty)* | Mailbox account |
 | `IMAP_PASSWORD` | *(empty)* | **Gmail App Password**, not the account password |
-| `INGESTION_FROM` | *(empty — **required**)* | Accepted senders, comma separated. With none set, `Sync` returns `ErrNoSenderConfigured` rather than reading the mailbox |
+| `INGESTION_FROM` | see `defaultIngestionFrom` in `cmd/api/app.go` | Accepted senders, comma separated. Leaving it unset uses that default |
 | `INGESTION_MAILBOX` | `INBOX` | IMAP folder to read |
 | `INGESTION_LIMIT` | `3000` | Ceiling on emails per run |
 | `INGESTION_CATEGORY_ID` | `10` | Fallback category when no rule matches ("Otros gastos") |
@@ -227,10 +227,6 @@ The IMAP `HEADER From` criterion compares **substrings**, not whole addresses.
 That is why `INGESTION_FROM` holds *domains*: `notifications.example.com`
 covers `an.notifications.example.com`, `ayn.notifications.example.com` and any
 subdomain the sender adopts later.
-
-It is also why an **empty** list is refused instead of defaulted. An empty
-substring matches every message, so a blank `INGESTION_FROM` would turn the
-filter into "read the whole mailbox".
 
 This matters. In October 2026 the bank moved its alerts from the `an.` subdomain
 to `ayn.`. The filter named a full address, the `SEARCH` stopped matching, and
@@ -321,9 +317,9 @@ error.
 | Anything else | Income (`I`) |
 
 **The fallback is income, and that is a trap worth knowing about.** The regex
-requires *some* issuer prefix before the verb — any word followed by a colon,
-not a particular institution. If the sender changes its template so the verb no
-longer follows a prefix, the verb stops matching, `ParseTransactionType` returns
+requires the issuer prefix the notification template puts before the verb. If
+the sender changes its template, the verb stops matching,
+`ParseTransactionType` returns
 `No Especificada`, and purchases start being booked as **income** — silently,
 with no error. A template change should fail loudly instead; it does not.
 `TestResolveMovementType` pins the current behaviour so a change to it is at

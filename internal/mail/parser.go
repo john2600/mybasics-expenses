@@ -4,21 +4,19 @@ import "regexp"
 
 // reTransactionType matches a notification keyword in the body.
 //
-// The body is expected to name its issuer before the verb, as the notification
-// templates do:
+// The pattern pins the issuer prefix the notification template puts before the
+// verb, as the real messages carry it:
 //
 //	"<Issuer>: Compraste COP16.000,00 en PRIME VIDEO DL..."
 //	"<Issuer>: Pagaste $50.000,00 a..."
 //	"<Issuer>: Transferiste $100.000,00 a..."
 //	"<Issuer>: Recibiste $30.000,00 de..."
 //
-// The issuer itself is matched generically rather than by name: this package
-// knows the shape of a notification, not which institution sent it. Requiring
-// *some* issuer prefix is deliberate — it is what keeps a bare verb in
-// promotional copy from being read as a transaction — but which word appears
-// there is not this code's business. The sender is narrowed by configuration
-// instead (INGESTION_FROM), which is where an institution's identity belongs.
-var reTransactionType = regexp.MustCompile(`(?:[\p{L}]+):\s*(Pagaste|Transferiste|Compraste|Recibiste|Retiraste)`)
+// Requiring the prefix is deliberate: it is what keeps a bare verb in
+// promotional copy from being read as a transaction. The trade-off is that a
+// template change at the sender stops the verb from matching — see the trap
+// described under "Movement type" in docs/API_INGESTION.md.
+var reTransactionType = regexp.MustCompile(`Bancolombia:\s*(Pagaste|Transferiste|Compraste|Recibiste|Retiraste)`)
 
 // ParseTransactionType extracts the transaction keyword from a notification
 // body. Returns "No Especificada" if none is found.

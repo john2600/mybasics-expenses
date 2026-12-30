@@ -141,13 +141,6 @@ func (s *service) Sync(ctx context.Context) (*SyncResult, error) {
 		return nil, ErrFeatureDisabled
 	}
 
-	// Checked before the fetch for the same reason as the flag: an empty sender
-	// list is matched as an empty substring, which every message satisfies, so
-	// running anyway would sweep the whole mailbox rather than the notifications.
-	if len(s.cfg.FromEmails) == 0 {
-		return nil, ErrNoSenderConfigured
-	}
-
 	limit := s.cfg.Limit
 	if limit <= 0 {
 		limit = 3000

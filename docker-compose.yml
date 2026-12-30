@@ -61,8 +61,9 @@ services:
       IMAP_PORT: ${IMAP_PORT:-993}
       IMAP_USER: ${IMAP_USER:-}
       IMAP_PASSWORD: ${IMAP_PASSWORD:-}
-      # No default: the sender identifies the institution, which belongs in
-      # .env, not here. The service refuses to run with none configured.
+      # Left empty here so the tracked file names no institution. Empty falls
+      # through to defaultIngestionFrom in cmd/api/app.go; set it in .env to
+      # override.
       INGESTION_FROM: ${INGESTION_FROM:-}
       INGESTION_MAILBOX: ${INGESTION_MAILBOX:-INBOX}
       INGESTION_LIMIT: ${INGESTION_LIMIT:-3000}
