@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/alexedwards/scs/mysqlstore"
@@ -14,6 +17,8 @@ import (
 	"github.com/jscodelab/mybasics-expenses/internal/balance"
 	"github.com/jscodelab/mybasics-expenses/internal/category"
 	"github.com/jscodelab/mybasics-expenses/internal/incomes"
+	"github.com/jscodelab/mybasics-expenses/internal/ingestion"
+	"github.com/jscodelab/mybasics-expenses/internal/mail"
 	"github.com/jscodelab/mybasics-expenses/internal/mailer"
 	"github.com/jscodelab/mybasics-expenses/internal/movement"
 	"github.com/jscodelab/mybasics-expenses/internal/platform/database"
@@ -94,6 +99,13 @@ type Application struct {
 	Tokens struct {
 		Repos    security.TokenRepository
 		Services security.TokenService
+	}
+
+	// Ingestion has no repository of its own: it writes through the movement
+	// repository and reads from a mailbox, not from a table.
+	Ingestion struct {
+		Services ingestion.Service
+		Handlers *ingestion.Handler
 	}
 }
 
@@ -207,6 +219,124 @@ func (app *Application) initSecurity() {
 	app.Security.Auth = security.NewAuthHandler(app.Tokens.Services)
 }
 
+// defaultIngestionFrom lists the senders whose notification emails are read.
+// These are domains, not full addresses, because the IMAP `HEADER From`
+// criterion matches by substring: a domain keeps working when the sender moves
+// its alerts to a new subdomain, which has happened before and which silently
+// froze the ingestion for two weeks when the filter named a full address.
+const defaultIngestionFrom = "notificacionesbancolombia.com,alertasynotificaciones@bancolombia.com.co"
+
+// ingestionConfig reads the ingestion parameters from the environment.
+// Kept separate from initIngestion so the parsing is testable without a
+// database or a mailbox.
+func ingestionConfig() ingestion.Config {
+	limit, err := strconv.Atoi(getEnv("INGESTION_LIMIT", "3000"))
+	if err != nil || limit <= 0 {
+		limit = 3000
+	}
+	categoryID, err := strconv.ParseInt(getEnv("INGESTION_CATEGORY_ID", "10"), 10, 64)
+	if err != nil || categoryID <= 0 {
+		categoryID = 10
+	}
+	// No authentication on this endpoint yet, so the owner of what the mailbox
+	// holds is configured rather than taken from the request. 2 is the local
+	// account the mailbox belongs to.
+	userID, err := strconv.Atoi(getEnv("INGESTION_USER_ID", "2"))
+	if err != nil || userID <= 0 {
+		userID = 2
+	}
+
+	return ingestion.Config{
+		FromEmails:     strings.Split(getEnv("INGESTION_FROM", defaultIngestionFrom), ","),
+		Limit:          limit,
+		CategoryID:     categoryID,
+		Mailbox:        getEnv("INGESTION_MAILBOX", "INBOX"),
+		UserID:         userID,
+		SinceTimeOfDay: parseSinceTimeOfDay(getEnv("INGESTION_SINCE_TIME", "")),
+		Location:       ingestionLocation(),
+	}
+}
+
+// parseSinceTimeOfDay turns an "HH:MM" value into an offset from midnight, used
+// to narrow a run to the messages that arrived from that time today onward. An
+// empty or unparseable value returns nil, which means no window — the run sweeps
+// the whole mailbox, which is the behaviour this had before the window existed.
+func parseSinceTimeOfDay(v string) *time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return nil
+	}
+
+	t, err := time.Parse("15:04", v)
+	if err != nil {
+		log.Printf("ingestion: ignoring INGESTION_SINCE_TIME=%q: want HH:MM", v)
+		return nil
+	}
+
+	d := time.Duration(t.Hour())*time.Hour + time.Duration(t.Minute())*time.Minute
+	return &d
+}
+
+// ingestionLocation is the timezone the window is computed in. It is not
+// cosmetic: the container runs in UTC and the bank is in Colombia, so "today at
+// 06:00" read as container time is 01:00 local — and between 19:00 and midnight
+// local it is not even the same day. The image installs tzdata, so the zone
+// resolves; if it ever does not, this falls back to UTC and says so rather than
+// silently sweeping the wrong day.
+func ingestionLocation() *time.Location {
+	name := getEnv("INGESTION_TIMEZONE", "America/Bogota")
+
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		log.Printf("ingestion: timezone %q unavailable (%v); falling back to UTC, "+
+			"so INGESTION_SINCE_TIME will be read as UTC", name, err)
+		return time.UTC
+	}
+	return loc
+}
+
+// categoryIDsByName indexes categories by name for the resolver, which matches
+// rules to categories by name rather than by id.
+func categoryIDsByName(cats []category.Category) map[string]int64 {
+	ids := make(map[string]int64, len(cats))
+	for _, c := range cats {
+		ids[c.Name] = c.ID
+	}
+	return ids
+}
+
+// initIngestion wires the email-to-movements ingestion. The category name→id
+// map is read once here: the resolver does not refresh it, so a category added
+// to the database later is only picked up after a restart.
+func (app *Application) initIngestion() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	cats, err := app.Categories.Repos.FindAll(ctx)
+	if err != nil {
+		return fmt.Errorf("loading categories for ingestion: %w", err)
+	}
+
+	rules, err := ingestion.DefaultRules()
+	if err != nil {
+		return fmt.Errorf("loading ingestion rules: %w", err)
+	}
+
+	cfg := ingestionConfig()
+	resolver := ingestion.NewCategoryResolver(rules, categoryIDsByName(cats), cfg.CategoryID)
+
+	mailClient := mail.NewIMAPClient(mail.Config{
+		Host:     getEnv("IMAP_HOST", "imap.gmail.com"),
+		Port:     getEnv("IMAP_PORT", "993"),
+		Username: getEnv("IMAP_USER", ""),
+		Password: getEnv("IMAP_PASSWORD", ""),
+	})
+
+	app.Ingestion.Services = ingestion.NewService(mailClient, app.Movements.Repos, cfg, resolver)
+	app.Ingestion.Handlers = ingestion.NewHandler(app.Ingestion.Services)
+	return nil
+}
+
 // NewApp builds and wires the whole application in dependency order: DB and
 // sessions first, then incomes (balance depends on it), then the remaining
 // modules. It returns the wired *Application ready to serve.
@@ -232,6 +362,12 @@ func NewApp() (*Application, error) {
 	app.initTokens()
 	app.initUserService()
 	app.initSecurity()
+
+	// Last: it reads the categories through the repository wired by
+	// initCategories and writes through the one wired by initMovements.
+	if err := app.initIngestion(); err != nil {
+		return nil, err
+	}
 
 	return app, nil
 }

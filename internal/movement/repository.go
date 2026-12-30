@@ -11,6 +11,10 @@ import (
 // is scoped to a single user via userID (for FindAll it comes from Filter.UserID).
 type Repository interface {
 	Create(ctx context.Context, userID int, m *Movement) (*Movement, error)
+	// IsAlreadyCreated reports whether this user already holds the movement
+	// ingested from a given email. Scoped to the owner because an IMAP UID is
+	// only unique within one mailbox.
+	IsAlreadyCreated(ctx context.Context, userID int, mailUID uint32, mailMessageID string) (bool, error)
 	FindAll(ctx context.Context, f Filter) ([]Movement, error)
 	FindByID(ctx context.Context, userID int, id int64) (*Movement, error)
 	Update(ctx context.Context, userID int, id int64, req UpdateRequest) (*Movement, error)
@@ -28,12 +32,15 @@ func NewMySQLRepository(db *sql.DB) Repository {
 }
 
 func (r *mysqlRepository) Create(ctx context.Context, userID int, m *Movement) (*Movement, error) {
+	// The two mail columns are nil for a hand-entered movement, which is the
+	// normal POST /movements path; only the ingestion fills them.
 	const q = `
-		INSERT INTO movements (user_id, category_id, type, amount, description, date, hour)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`
+		INSERT INTO movements (user_id, category_id, type, amount, description, date, hour, mail_uid, mail_message_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 	res, err := r.db.ExecContext(ctx, q,
-		userID, m.CategoryID, m.Type, m.Amount, m.Description, m.Date, m.Hour)
+		userID, m.CategoryID, m.Type, m.Amount, m.Description, m.Date, m.Hour,
+		m.MailUID, m.MailMessageID)
 	if err != nil {
 		return nil, fmt.Errorf("inserting movement: %w", err)
 	}
@@ -44,6 +51,28 @@ func (r *mysqlRepository) Create(ctx context.Context, userID int, m *Movement) (
 	}
 
 	return r.FindByID(ctx, userID, id)
+}
+
+// IsAlreadyCreated reports whether this user already has a movement ingested
+// from the given email. It is the first barrier against re-ingesting a message
+// a previous run already saved; the uq_mail_source unique key is the second.
+//
+// Both identifiers are matched together: mail_message_id is globally unique per
+// email, while mail_uid is only unique within one mailbox, so the pair plus the
+// owner is what makes a message identifiable without reaching across users.
+func (r *mysqlRepository) IsAlreadyCreated(ctx context.Context, userID int, mailUID uint32, mailMessageID string) (bool, error) {
+	const q = `
+		SELECT EXISTS (
+			SELECT 1 FROM movements
+			WHERE user_id = ? AND mail_uid = ? AND mail_message_id = ?
+		)`
+
+	var exists bool
+	if err := r.db.QueryRowContext(ctx, q, userID, mailUID, mailMessageID).Scan(&exists); err != nil {
+		return false, fmt.Errorf("checking ingested movement: %w", err)
+	}
+
+	return exists, nil
 }
 
 func (r *mysqlRepository) FindAll(ctx context.Context, f Filter) ([]Movement, error) {

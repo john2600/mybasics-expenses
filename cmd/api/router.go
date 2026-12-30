@@ -33,6 +33,22 @@ func NewRouter(app *Application) http.Handler {
 		// New token-based authentication (legacy session login stays in users).
 		app.Security.Auth.RegisterRoutes(r)
 
+		// SECURITY — TODO: this endpoint is deliberately unauthenticated for
+		// now, and it must not stay that way outside local development. It is a
+		// POST that writes movements and opens a connection to a real mailbox,
+		// so anyone who can reach the port can trigger a full ingestion run.
+		// The owner of the saved movements comes from INGESTION_USER_ID rather
+		// than from a session, which is the other half of the same gap. Move it
+		// into the activated-user group below once the auth phase lands.
+		//
+		// What makes it safe to deploy meanwhile is the feature flag in
+		// internal/ingestion/service.go, which ships off: the route stays
+		// registered and answers, but Sync declines before reaching the mailbox
+		// or the database. The flag is containment, not authentication — it
+		// stops the feature from being used, not the endpoint from being
+		// reached — so it does not remove the TODO above.
+		app.Ingestion.Handlers.RegisterRoutes(r)
+
 		// Two protected groups, split by how much the endpoint demands. Every
 		// guard feeds the same userIDKey, so handlers (RequireUserID) never care
 		// which one ran:

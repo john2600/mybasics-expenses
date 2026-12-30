@@ -14,6 +14,7 @@ import (
 	"github.com/jscodelab/mybasics-expenses/internal/category"
 	"github.com/jscodelab/mybasics-expenses/internal/data"
 	"github.com/jscodelab/mybasics-expenses/internal/incomes"
+	"github.com/jscodelab/mybasics-expenses/internal/ingestion"
 	"github.com/jscodelab/mybasics-expenses/internal/movement"
 	"github.com/jscodelab/mybasics-expenses/internal/reports"
 	"github.com/jscodelab/mybasics-expenses/internal/security"
@@ -78,6 +79,12 @@ func (stubMovements) UpdateMovement(context.Context, int, int64, movement.Update
 func (stubMovements) DeleteMovement(context.Context, int, int64) error { return nil }
 func (stubMovements) GetMonthlySummary(context.Context, int) ([]movement.MonthlySummary, error) {
 	return nil, nil
+}
+
+type stubIngestion struct{}
+
+func (stubIngestion) Sync(context.Context) (*ingestion.SyncResult, error) {
+	return &ingestion.SyncResult{}, nil
 }
 
 type stubBalance struct{}
@@ -169,6 +176,7 @@ func newTestRouter(t *testing.T) http.Handler {
 	app.Reports.Handlers = reports.NewHandler(stubReports{})
 	app.Incomes.Handlers = incomes.NewHandler(stubIncomes{})
 	app.Categories.Handlers = category.NewHandler(stubCategories{})
+	app.Ingestion.Handlers = ingestion.NewHandler(stubIngestion{})
 
 	return NewRouter(app)
 }
@@ -209,6 +217,11 @@ func TestRouter_RouteProtection(t *testing.T) {
 		{http.MethodGet, "/api/v1/user/activate", public},
 		{http.MethodPost, "/api/v1/tokens/authentication", public},
 		{http.MethodPost, "/api/v1/user/login", public},
+		// Public on purpose, for now. This pins the current state rather than
+		// endorsing it: the ingestion writes movements and reads a mailbox with
+		// no credentials. When the auth phase moves it into the activated group,
+		// this line fails and has to be moved too — which is the point.
+		{http.MethodPost, "/api/v1/ingestion/sync", public},
 
 		// Authenticated only — must work before the account is activated.
 		{http.MethodPost, "/api/v1/tokens/logout", authenticated},

@@ -1,13 +1,19 @@
 package main
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+
+	"github.com/jscodelab/mybasics-expenses/internal/category"
+	"github.com/jscodelab/mybasics-expenses/internal/movement"
 )
 
 func TestGetEnv(t *testing.T) {
@@ -246,5 +252,234 @@ func TestRun_ReturnsTheWiringErrorInsteadOfExiting(t *testing.T) {
 
 	if err := run(); err == nil {
 		t.Fatal("expected run to fail when the database is unreachable")
+	}
+}
+
+// --- ingestion wiring -------------------------------------------------------
+
+// stubCategoryRepo serves the category list initIngestion reads to build the
+// resolver's name→id map, without touching a database.
+type stubCategoryRepo struct {
+	cats []category.Category
+	err  error
+}
+
+func (s stubCategoryRepo) FindAll(context.Context) ([]category.Category, error) {
+	return s.cats, s.err
+}
+
+func (stubCategoryRepo) FindByID(context.Context, int64) (*category.Category, error) {
+	return nil, nil
+}
+
+func (stubCategoryRepo) Create(context.Context, *category.Category) (*category.Category, error) {
+	return nil, nil
+}
+
+func (stubCategoryRepo) Update(context.Context, int64, category.UpdateRequest) (*category.Category, error) {
+	return nil, nil
+}
+
+func (stubCategoryRepo) Delete(context.Context, int64) error { return nil }
+
+func TestIngestionConfig_ReadsTheEnvironment(t *testing.T) {
+	t.Setenv("INGESTION_FROM", "alerts@bank.example,notifications@bank.example")
+	t.Setenv("INGESTION_LIMIT", "25")
+	t.Setenv("INGESTION_CATEGORY_ID", "7")
+	t.Setenv("INGESTION_MAILBOX", "Archive")
+	t.Setenv("INGESTION_USER_ID", "42")
+
+	cfg := ingestionConfig()
+
+	if len(cfg.FromEmails) != 2 || cfg.FromEmails[0] != "alerts@bank.example" {
+		t.Errorf("FromEmails = %v, want the comma-separated list split in two", cfg.FromEmails)
+	}
+	if cfg.Limit != 25 {
+		t.Errorf("Limit = %d, want 25", cfg.Limit)
+	}
+	if cfg.CategoryID != 7 {
+		t.Errorf("CategoryID = %d, want 7", cfg.CategoryID)
+	}
+	if cfg.Mailbox != "Archive" {
+		t.Errorf("Mailbox = %q, want Archive", cfg.Mailbox)
+	}
+	if cfg.UserID != 42 {
+		t.Errorf("UserID = %d, want 42", cfg.UserID)
+	}
+}
+
+func TestIngestionConfig_FallsBackToTheDefaults(t *testing.T) {
+	cfg := ingestionConfig()
+
+	// The sender default is a domain, not a full address, so the sender moving
+	// its alerts to a new subdomain does not silently stop the ingestion.
+	if !strings.Contains(cfg.FromEmails[0], "notificaciones") {
+		t.Errorf("FromEmails = %v, want the configured domain by default", cfg.FromEmails)
+	}
+	if cfg.Limit != 3000 {
+		t.Errorf("Limit = %d, want the 3000 default", cfg.Limit)
+	}
+	if cfg.CategoryID != 10 {
+		t.Errorf("CategoryID = %d, want the 10 default", cfg.CategoryID)
+	}
+	if cfg.Mailbox != "INBOX" {
+		t.Errorf("Mailbox = %q, want INBOX", cfg.Mailbox)
+	}
+	if cfg.UserID != 2 {
+		t.Errorf("UserID = %d, want the local account the mailbox belongs to", cfg.UserID)
+	}
+}
+
+// A malformed or non-positive value must not silently become a zero limit (which
+// would fetch nothing) or user 0 (which would save movements to nobody).
+func TestIngestionConfig_RejectsUnusableNumbers(t *testing.T) {
+	for _, tc := range []struct{ name, limit, category, user string }{
+		{"not numeric", "many", "lots", "someone"},
+		{"zero", "0", "0", "0"},
+		{"negative", "-5", "-1", "-2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("INGESTION_LIMIT", tc.limit)
+			t.Setenv("INGESTION_CATEGORY_ID", tc.category)
+			t.Setenv("INGESTION_USER_ID", tc.user)
+
+			cfg := ingestionConfig()
+
+			if cfg.Limit != 3000 {
+				t.Errorf("Limit = %d, want the default instead of an unusable value", cfg.Limit)
+			}
+			if cfg.CategoryID != 10 {
+				t.Errorf("CategoryID = %d, want the default", cfg.CategoryID)
+			}
+			if cfg.UserID != 2 {
+				t.Errorf("UserID = %d, want the default", cfg.UserID)
+			}
+		})
+	}
+}
+
+func TestCategoryIDsByName(t *testing.T) {
+	got := categoryIDsByName([]category.Category{
+		{ID: 2, Name: "Alimentacion"},
+		{ID: 4, Name: "Restaurante"},
+	})
+
+	if len(got) != 2 || got["Alimentacion"] != 2 || got["Restaurante"] != 4 {
+		t.Errorf("got = %v, want each name mapped to its id", got)
+	}
+	if len(categoryIDsByName(nil)) != 0 {
+		t.Error("an empty category list should produce an empty map")
+	}
+}
+
+func TestInitIngestion_WiresTheServiceAndHandler(t *testing.T) {
+	db, _ := mockedDB(t)
+	app := &Application{}
+	app.Database.DB = db
+	app.Categories.Repos = stubCategoryRepo{cats: []category.Category{{ID: 10, Name: "Otros gastos"}}}
+	app.Movements.Repos = movement.NewMySQLRepository(db)
+
+	if err := app.initIngestion(); err != nil {
+		t.Fatalf("initIngestion returned error: %v", err)
+	}
+	if app.Ingestion.Services == nil {
+		t.Error("no ingestion service was built")
+	}
+	if app.Ingestion.Handlers == nil {
+		t.Error("no ingestion handler was built")
+	}
+}
+
+// The categories feed the resolver's name→id map, so failing to read them would
+// quietly send every ingested movement to the fallback category. Boot loudly
+// instead.
+func TestInitIngestion_FailsWhenTheCategoriesCannotBeRead(t *testing.T) {
+	db, _ := mockedDB(t)
+	app := &Application{}
+	app.Database.DB = db
+	app.Categories.Repos = stubCategoryRepo{err: errors.New("boom")}
+	app.Movements.Repos = movement.NewMySQLRepository(db)
+
+	err := app.initIngestion()
+	if err == nil {
+		t.Fatal("expected an error when the category list cannot be read")
+	}
+	if !strings.Contains(err.Error(), "categories") {
+		t.Errorf("err = %v, want it to name what failed", err)
+	}
+}
+
+func TestParseSinceTimeOfDay(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want time.Duration
+		nil_ bool
+	}{
+		{in: "06:00", want: 6 * time.Hour},
+		{in: "00:00", want: 0},
+		{in: "23:59", want: 23*time.Hour + 59*time.Minute},
+		{in: " 06:30 ", want: 6*time.Hour + 30*time.Minute}, // trimmed
+		// Unset means no window, which is the behaviour from before the window
+		// existed: sweep the whole mailbox.
+		{in: "", nil_: true},
+		// A malformed value must not become midnight — that would silently widen
+		// the window to the whole day instead of failing visibly.
+		{in: "6am", nil_: true},
+		{in: "25:00", nil_: true},
+		{in: "06:00:00", nil_: true},
+	} {
+		t.Run(tc.in, func(t *testing.T) {
+			got := parseSinceTimeOfDay(tc.in)
+			if tc.nil_ {
+				if got != nil {
+					t.Errorf("got %v, want nil (no window)", *got)
+				}
+				return
+			}
+			if got == nil {
+				t.Fatalf("got nil, want %v", tc.want)
+			}
+			if *got != tc.want {
+				t.Errorf("got %v, want %v", *got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIngestionLocation(t *testing.T) {
+	// The default is Colombia, not the machine's zone: the movements, the bank
+	// and the person reading them are all there, while the container is in UTC.
+	loc := ingestionLocation()
+	if loc.String() != "America/Bogota" {
+		t.Errorf("default location = %q, want America/Bogota", loc)
+	}
+
+	t.Setenv("INGESTION_TIMEZONE", "UTC")
+	if got := ingestionLocation(); got.String() != "UTC" {
+		t.Errorf("location = %q, want the configured UTC", got)
+	}
+
+	// An unknown zone must not take the machine's: it falls back to UTC, which
+	// is at least predictable, and logs why.
+	t.Setenv("INGESTION_TIMEZONE", "Mars/Olympus_Mons")
+	if got := ingestionLocation(); got != time.UTC {
+		t.Errorf("location = %q, want UTC as the fallback", got)
+	}
+}
+
+func TestIngestionConfig_CarriesTheWindow(t *testing.T) {
+	t.Setenv("INGESTION_SINCE_TIME", "06:00")
+	t.Setenv("INGESTION_TIMEZONE", "America/Bogota")
+
+	cfg := ingestionConfig()
+
+	if cfg.SinceTimeOfDay == nil {
+		t.Fatal("SinceTimeOfDay is nil, want the configured 06:00")
+	}
+	if *cfg.SinceTimeOfDay != 6*time.Hour {
+		t.Errorf("SinceTimeOfDay = %v, want 6h", *cfg.SinceTimeOfDay)
+	}
+	if cfg.Location == nil || cfg.Location.String() != "America/Bogota" {
+		t.Errorf("Location = %v, want America/Bogota", cfg.Location)
 	}
 }

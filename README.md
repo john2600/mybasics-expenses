@@ -276,6 +276,12 @@ had the schema before golang-migrate existed, run `... force 1` once before `up`
 | `DB_PASSWORD` | *(empty)*           | MySQL password         |
 | `DB_NAME`     | `mybasics_expenses` | Database name          |
 
+Email ingestion adds `IMAP_HOST`, `IMAP_PORT`, `IMAP_USER`, `IMAP_PASSWORD`,
+`INGESTION_FROM`, `INGESTION_MAILBOX`, `INGESTION_LIMIT`,
+`INGESTION_CATEGORY_ID` and `INGESTION_USER_ID` — all documented in
+[docs/API_INGESTION.md](docs/API_INGESTION.md). `IMAP_PASSWORD` is a Gmail App
+Password and belongs in `.env` only, never in a tracked file.
+
 ---
 
 ## GitHub MCP integration
@@ -409,6 +415,11 @@ shared**.
 | GET    | `/movements/{id}`        | Gets a movement                                   |
 | PUT    | `/movements/{id}`        | Updates a movement                               |
 | DELETE | `/movements/{id}`        | Deletes a movement                               |
+
+### Ingestion
+| Method | Route                    | Description                                      |
+|--------|--------------------------|--------------------------------------------------|
+| POST   | `/ingestion/sync`        | Reads transaction notification emails and saves them as movements — **no authentication yet** |
 
 Filters for `GET /movements`: `category_id`, `type`, `date_from`, `date_to`, `limit`.
 

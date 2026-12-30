@@ -14,6 +14,14 @@ type Movement struct {
 	Hour        *string   `json:"hour,omitempty"` // format HH:MM:SS, optional
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
+
+	// MailUID and MailMessageID record the email a movement was ingested from.
+	// Both are nil for the movements a user enters by hand. They are kept out of
+	// the JSON on purpose: provenance is a storage concern that the dedup check
+	// needs, and adding fields to a response every movement endpoint shares
+	// would change the contract the frontend consumes for no benefit to it.
+	MailUID       *uint32 `json:"-"`
+	MailMessageID *string `json:"-"`
 }
 
 // CreateRequest is the payload for creating a new movement.
